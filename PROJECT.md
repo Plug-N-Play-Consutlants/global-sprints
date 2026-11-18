@@ -1,11 +1,18 @@
 # PNPC Global Sprints — Agent Project Brief
 
-**Documentation baseline:** November 3, 2026 (living brief; updated through v1.0.49 implementation and pending acceptance)  
-**Current application:** v1.0.49, pre-commercial-release acceptance candidate (automated validation only)  
+**Documentation baseline:** November 10, 2026 (living brief; updated through v1.0.51 implementation and pending acceptance)  
+**Current application:** v1.0.51, pre-commercial-release acceptance candidate (automated validation only)  
 **Extension identity:** `PlugNPlayConsultants.global-sprints`  
 **Source repository folder (must not be renamed):** `PNPC-Global-Sprints-Repository`  
 **Local working directory used by product owner:** `F:\Development\Global Sprints\PNPC-Global-Sprints-Repository`  
 **Document purpose:** Persistent operating context for developers and AI coding agents: background, current state, product invariants, remaining launch validation and *post-launch* direction. This document is a specification and handoff, **not evidence that a feature is implemented or tested**. **Treat it as a mandatory, evolving project artifact: update it with every accepted change, defect, audit finding, design decision and release.** Keep the same `PROJECT.md` filename and repository location; do not replace it with scattered one-off handoffs.
+
+## v1.0.51 pending live acceptance — source-initiated rollover and startup responsiveness
+
+- From the selected current sprint, the PM can use **Complete & Rollover…** to open the existing creation dialog prefilled from that sprint's end date/duration and next available sequential name; edit name/goal/dates. Confirmation fetches unfinished native work, then completes the original and creates the successor with carried memberships in a **single ETag-guarded registry save**. No native iteration/work-item or Outlook writes. **Complete Only**, standalone **New Sprint**, and destination-based manual **Carry Forward** all remain available.
+- Shared storage failure or incomplete ADO workflow load must leave both old and new sprint records unchanged. Preserve original membership, historical observations, and linkage in `lifecycleEvents`/`rolloverHistory`.
+- Startup now performs project discovery and remote per-user preference restoration concurrently after registry load, and records `startup.independent_reads`/`startup.interactive` timing. Slow-load root cause remains unverified; compare in-host diagnostics before claiming resolution.
+- See `RELEASE-NOTES-v1.0.51.md` and `ACCEPTANCE-v1.0.51.md`. Synthetic/local validation is not live tenant certification.
 
 ## 1. Product mission and positioning
 
@@ -341,3 +348,18 @@ Other agreed post-launch possibilities can be tracked separately, but this docum
 **Replacement/stop workflow (safe, partial implementation):** `Plan replacement…` on a committed active schedule opens the project-period meeting planner with a chosen start date and a suitable future end, prefilling the old schedule end or at least one full sprint cadence. Repeating consecutive-sprint ceremonies is preselected when the selected sprint has a valid whole-week cadence and the requested period spans multiple cycles. Defined-period cycles are derived from their NEW start date, not the selected old sprint's end date. It **does not mutate or cancel existing Outlook events**, publish a replacement, or automatically double-book meetings. Preview continues respecting occupied recurring dates. The existing **Clear All Meetings** operation cancels known active Outlook invitations with attendee notification and stops on uncertain results. **End schedule…** requires active/future Outlook bookings or unresolved requests to be explicitly cancelled/reconciled first, but permits archival of verified *past* Outlook bookings without altering their original event status. A new plan may be prepared independently; the old schedule is not implicitly retired. This is not yet an atomic cutover transaction or a partial-series stop-at-date feature. A genuinely project-scoped schedule model (within a multi-project workspace), edit-effective-date/partial Outlook recurrence cancellation, and calendar collision preview need separate design/Graph acceptance before commercial claims. No live Outlook cancellation was performed in this build.
 
 **Regression tests and pending acceptance:** `gs49-delivery.test.cjs` exercises actual Report/Health handlers with 23 Done, 18 Active, 0 Closed, 2 open defects, 1 reopened; effort returns to burndown remaining on reopen. `gs49-meetings.test.cjs` checks previous-sprint recurring coverage, exceptions, end-of-year boundary, non-mutating replacement planning, safe retirement of past bookings and refusal to retire future booked series. Existing 23 test files must continue passing. Live checks: on actual Sprint 2 verify the 56% item-count completion; compare QA subcounts, active Bugs/reopened evidence and true history; create/view next sprint and confirm existing booked series is recognized through year-end and independent of sprint closure; review replacement plan without Outlook writes. Separately validate Clear All Meetings, Outlook attendee cancellation, unconfirmed meeting operations and workspace restoration before release. Startup TF400813/placeholder identity recovery and authoritative licensing rejection are still unresolved release-readiness gates.
+
+
+## v1.0.50 — Nov 10, 2026 (implementation, NOT live acceptance)
+
+- **Positioning:** Global Sprints is a distinct pragmatic form of Agile designed around a single team delivering across many concurrent projects. Support conventional Scrum/Kanban practices without mandating them. Reinforce this in contextual UI without excessive repetitive banners.
+- **Lifecycle:** Added a dedicated Complete Sprint action that marks a cycle Closed without touching the workspace or Outlook bookings. Carry Forward reads up-to-date ADO item states, adds unfinished work to a selected destination sprint, keeps original membership and preserves native iterations. Review after user validation; do not equate Close Out Workspace and sprint completion.
+- **Workspace:** Existing Close Out now appears inside a clearly labeled red Danger Zone with a red button, in its current toolbar location. Archive/meeting removal remains separate and destructive.
+- **Reporting:** Burndown effort allocation is a per-sprint PM setting (baseline backfill / actual observed values / snapshot fixed values). The *story's membership date* is not the *estimate entry date*. Do not invent pre-observation history, overwrite snapshots, or claim changes to velocity semantics.
+- **Personal UI:** Board mode/density and related per-user context now have host extension-data persistence as well as local fallback. Confirm on Wendy's account in live tenant.
+- **Intermittent bug:** Wendy sometimes receives literal `aaaaaaaaaaaa`. Root cause is not established. Structured diagnostics were added; live reproduction and Support Diagnostics export are needed. Do not mark fixed.
+- **Release status:** Local tests only. No live ADO/Outlook mutations or acceptance performed during v1.0.50 build.
+
+
+## v1.0.52 — Search Work Items Queue
+Selection from Search, Browse, or Backlog stages any eligible work item immediately. PM may commit individually or commit all queued items. The explicit package preview remains optional for parent-child additions. See RELEASE-NOTES-v1.0.52.md.

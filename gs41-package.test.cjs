@@ -58,11 +58,11 @@ vm.createContext(ctx);vm.runInContext('const gs40PackageLimit=150;\n'+packFns+'\
  assert.equal(t2.children[0].children[0].disabled,true,'already included parent cannot be added twice');
  assert.equal(retry.open,true);
  console.log('PASS: reopening an existing story still exposes its descendants');
- // All entry points use the package preview rather than silently queueing the parent.
- assert(main.includes('Preview story + children'));
- assert(main.includes('Review story + children'));
- assert(main.includes('gs41OpenPackagePreview(w.id)'));
- assert(main.includes('gs41OpenPackagePreview(item.id)'));
+ // Explicit package preview remains available, but staging a queue is single-click.
+ assert(main.includes("add.textContent='Optional: preview package'"));
+ assert(main.includes("group.onclick=()=>void gs40AddWorkPackage(item.id)"));
+ assert(main.includes('gs52QueueWork(w)'));
+ assert(main.includes('gs52QueueWork(item)'));
  assert(r40.includes("detail.open=true"),'Board work package summary defaults expanded');
  assert(r40.includes('Child of #'),'Board child cards retain their parent context');
  console.log('PASS: search, browse and Board presentation integration hooks');

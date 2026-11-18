@@ -1,8 +1,12 @@
-## v1.0.49 — Delivery-first health and continuing ceremony schedules
+## v1.0.51 — Complete & Rollover directly from the current sprint; concurrent startup reads
 
-Sprint Health now measures development delivered (Board Done + Closed) rather than acceptance sign-off; QA validation, open defects and reopened work are separate. Prior-sprint recurring Outlook series can satisfy a later sprint’s ceremony guidance when actual occurrences overlap. The schedule list offers a non-destructive Plan replacement action, and End schedule can preserve past booked meetings while safeguarding future events. The Burndown panel no longer substitutes a single horizontal progress bar for a time series; it renders observed and ideal lines only with at least two distinct recorded dates, and explains missing history otherwise. Same-state daily observations may now be saved on successive active days without fabricating past days. Velocity compares up to eight previous ended sprints in the selected workspace, marks missing history explicitly, and keeps live current-sprint progress separate. Work packages are rendered at the bottom of Reports. Accepted/Closed is explicitly labelled as PM-validated Board Closed; Done remains awaiting validation. See `RELEASE-NOTES-v1.0.49.md` and `ACCEPTANCE-v1.0.49.md`.
+The PM may complete the selected sprint, create its successor, and carry forward unfinished items in one ETag-protected registry save, using the existing New Sprint form. Standalone New Sprint and Complete Only remain available. Startup runs independent project discovery and preference restoration concurrently and emits timing diagnostics. See `RELEASE-NOTES-v1.0.51.md` and `ACCEPTANCE-v1.0.51.md`. Live ADO/Outlook acceptance remains outstanding.
 
-# PNPC Global Sprints — v1.0.49 Release Candidate
+## v1.0.50 — Delivery-first health and continuing ceremony schedules
+
+Sprint Health now measures development delivered (Board Done + Closed) rather than acceptance sign-off; QA validation, open defects and reopened work are separate. Prior-sprint recurring Outlook series can satisfy a later sprint’s ceremony guidance when actual occurrences overlap. The schedule list offers a non-destructive Plan replacement action, and End schedule can preserve past booked meetings while safeguarding future events. The Burndown panel no longer substitutes a single horizontal progress bar for a time series; it renders observed and ideal lines only with at least two distinct recorded dates, and explains missing history otherwise. Same-state daily observations may now be saved on successive active days without fabricating past days. Velocity compares up to eight previous ended sprints in the selected workspace, marks missing history explicitly, and keeps live current-sprint progress separate. Work packages are rendered at the bottom of Reports. Accepted/Closed is explicitly labelled as PM-validated Board Closed; Done remains awaiting validation. See `RELEASE-NOTES-v1.0.50.md` and `ACCEPTANCE-v1.0.50.md`.
+
+# PNPC Global Sprints — v1.0.51 Release Candidate
 
 **Status:** Local/source/build/regression candidate; *not* certified against a live Azure DevOps tenant or Microsoft 365 by this package. Do not publish commercially until the live acceptance checklist is completed.
 
@@ -14,7 +18,7 @@ This is a **reconstructed, deployable source project**, derived from the accepte
 
 ### Canonical source structure
 
-- `src/app-main.js` — existing reconstructed application code with the v1.0.49 integration points. It is bundled, still largely single-line; do not edit generated `app.js` directly.
+- `src/app-main.js` — existing reconstructed application code with the v1.0.50 integration points. It is bundled, still largely single-line; do not edit generated `app.js` directly.
 - `src/gs43-schedules.js` — read-only, unit-tested schedule lifecycle, history grouping, and sprint ceremony coverage.
 - `src/gs44-session.js` — stale-tab/background return handler with in-flight write protection and unsaved card draft recovery (no automatic replay of ADO writes).
 - `src/gs45-mentions.js` — pure mention composer that separates confirmed identity selections from subsequent ordinary text, prevents stale searches, and serializes selected identities safely.
@@ -32,7 +36,7 @@ This is a **reconstructed, deployable source project**, derived from the accepte
 Requires Python 3.10+ and Node.js 18+; no npm install and no extra environment variables.
 
 ```sh
-python build.py --out Global-Sprints-v1.0.49.vsix
+python build.py --out Global-Sprints-v1.0.50.vsix
 ```
 
 The build runs `node --check` and all twenty-five test files, and rejects errors. Use `python build.py --skip-tests --out path.vsix` only for troubleshooting; a commercially published VSIX must come from a fully tested build. All source reads use `encoding="utf-8"` to avoid the Windows CP1252 failure in earlier scripts.
@@ -49,7 +53,7 @@ The build runs `node --check` and all twenty-five test files, and rejects errors
 
 ## Acceptance required before commercial release
 
-Read `ACCEPTANCE-v1.0.49.md` and `VALIDATION-v1.0.49.md`. Local synthetic tests are **not** a substitute for verifying registry concurrency, ADO organization permissions/custom workflow transitions, actual Outlook meeting cancellation notifications, partial failures, archive restoration and UI rendering in the host.
+Read `ACCEPTANCE-v1.0.50.md` and `VALIDATION-v1.0.50.md`. Local synthetic tests are **not** a substitute for verifying registry concurrency, ADO organization permissions/custom workflow transitions, actual Outlook meeting cancellation notifications, partial failures, archive restoration and UI rendering in the host.
 
 ## v1.0.41 focused acceptance correction
 Open a User Story/PBI from Planning search or Browse Backlog to review a visible nested package before adding. Check native-iteration exceptions explicitly. Kanban parent cards show expanded linked children; task cards keep independent states. See RELEASE-NOTES-v1.0.41.md.
@@ -83,10 +87,12 @@ Cross-sprint membership is permitted; a source work item is deduplicated only wi
 The live Sprint Delivery overview and Sprint Health now classify Done/Awaiting validation and Accepted/Closed using the selected Global Sprint Board stage, while retaining native ADO state for source metadata. New immutable snapshots save that Board stage alongside native completion category; older snapshots remain unchanged. Historical velocity uses latest saved scope per sprint and shows an observation date, not an invented final result. Auto observations include all assigned context items and capture Board-only acceptance changes. Refresh Board is green. See `RELEASE-NOTES-v1.0.48.md` and `ACCEPTANCE-v1.0.48.md`.
 
 
-## v1.0.49 — Sprint delivery and cross-sprint ceremony continuity
+## v1.0.50 — Sprint delivery and cross-sprint ceremony continuity
 
 - Sprint Health numerator: Board Done + Closed; denominator: executable Done + Closed + Active/New, with missing-data warnings. PM validation is a separate QA clearance measure; open active Bug/Defect records and reopened historical work are counted where recorded.
 - Burndown and Velocity continue to count completed effort in either Done or Closed. Reopened work returns to remaining effort; no historical snapshots rewritten.
 - Cross-sprint calendar continuity: recurring workspace schedules booked under an old sprint count as existing planned/committed/booked coverage when actual non-excluded occurrences overlap the selected sprint. A read-only banner makes that coverage visible.
 - `Plan replacement…` prepares a new independent project-period plan and leaves all old Outlook events untouched. Ending a committed schedule requires active/future bookings to be cancelled/reconciled, while preserving already-finished Outlook event history. New meeting booking remains an explicit user action.
-- Local regression: 25 test files; live ADO/Outlook acceptance remains pending. See `RELEASE-NOTES-v1.0.49.md`.
+- Local regression: 25 test files; live ADO/Outlook acceptance remains pending. See `RELEASE-NOTES-v1.0.50.md`.
+
+Latest scope and limitations: see `RELEASE-NOTES-v1.0.50.md` and `PROJECT.md`.

@@ -6,13 +6,13 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parent
-VERSION='1.0.49'
+VERSION='1.0.52'
 PACKAGE_FILES=['extension.vsomanifest','[Content_Types].xml','extension.vsixmanifest',
                'gs40-core.js','app.js','index.html',
                'vendor/msal-browser.min.js','vendor/SDK.min.js','images/icon.png']
 SOURCE_FILES=['src/app-main.js','src/gs40-runtime.js','src/gs41-runtime.js','src/gs43-schedules.js','src/gs44-session.js','src/gs45-mentions.js','src/gs46-board.js','src/gs40-core.js']
 TESTS=['assignment.test.cjs','process-agnostic.test.cjs','workflow-and-mentions.test.cjs',
-       'identity-resolution.test.cjs','gs40-core.test.cjs','gs40-integration.test.cjs','gs40-runtime.test.cjs','gs40-license.test.cjs','gs40-preserved.test.cjs','gs41-package.test.cjs','gs42-polish.test.cjs','gs43-schedules.test.cjs','gs43-integration.test.cjs','gs44-session.test.cjs','gs44-mentions.test.cjs','gs44-api.test.cjs','gs45-mentions.test.cjs','gs45-ui.test.cjs','gs46-membership.test.cjs','gs46-reliability.test.cjs','gs47-reporting.test.cjs','gs47-observation.test.cjs','gs48-reporting.test.cjs','gs49-delivery.test.cjs','gs49-meetings.test.cjs']
+       'identity-resolution.test.cjs','gs40-core.test.cjs','gs40-integration.test.cjs','gs40-runtime.test.cjs','gs40-license.test.cjs','gs40-preserved.test.cjs','gs41-package.test.cjs','gs42-polish.test.cjs','gs43-schedules.test.cjs','gs43-integration.test.cjs','gs44-session.test.cjs','gs44-mentions.test.cjs','gs44-api.test.cjs','gs45-mentions.test.cjs','gs45-ui.test.cjs','gs46-membership.test.cjs','gs46-reliability.test.cjs','gs47-reporting.test.cjs','gs47-observation.test.cjs','gs48-reporting.test.cjs','gs49-delivery.test.cjs','gs49-meetings.test.cjs','gs50-lifecycle.test.cjs','gs51-rollover.test.cjs','gs52-queue.test.cjs']
 ANCHOR='init();\n\n// Install static action help'
 
 def build(out:Path,tests:bool=True):
@@ -22,7 +22,7 @@ def build(out:Path,tests:bool=True):
     runtime=(ROOT/'src/gs40-runtime.js').read_text(encoding='utf-8')+'\n'+(ROOT/'src/gs41-runtime.js').read_text(encoding='utf-8')+'\n'+(ROOT/'src/gs43-schedules.js').read_text(encoding='utf-8')+'\n'+(ROOT/'src/gs44-session.js').read_text(encoding='utf-8')+'\n'+(ROOT/'src/gs45-mentions.js').read_text(encoding='utf-8')+'\n'+(ROOT/'src/gs46-board.js').read_text(encoding='utf-8')
     core=(ROOT/'src/gs40-core.js').read_text(encoding='utf-8')
     assert source.count(ANCHOR)==1,'Application insertion point changed'
-    app=source.replace(ANCHOR,'\n/* BEGIN generated v1.0.49 runtime */\n'+runtime+'\n/* END generated v1.0.49 runtime */\n\n'+ANCHOR)
+    app=source.replace(ANCHOR,'\n/* BEGIN generated v1.0.52 runtime */\n'+runtime+'\n/* END generated v1.0.52 runtime */\n\n'+ANCHOR)
     (ROOT/'app.js').write_text(app,encoding='utf-8')
     (ROOT/'gs40-core.js').write_text(core,encoding='utf-8')
     html=(ROOT/'index.html').read_text(encoding='utf-8')

@@ -1,6 +1,13 @@
 import * as sdkModule from './vendor/SDK.min.js';
 'use strict';
-window.addEventListener('error',event=>{if(/ResizeObserver loop (limit exceeded|completed with undelivered notifications)/i.test(String(event.message||''))){event.preventDefault();return;}const el=document.getElementById('message');if(el){el.textContent='Extension script error: '+(event.message||'Unknown error');el.className='message error';}});
+window.addEventListener('error',event=>{
+ const raw=String(event.message||'');
+ if(/^a{8,}$/i.test(raw.trim())){
+  const evidence={source:String(event.filename||'').split('/').pop(),line:Number(event.lineno||0),column:Number(event.colno||0),stack:String(event.error?.stack||'').slice(0,300)};
+  console.error('[Global Sprints] intermittent placeholder error',evidence);
+  if(typeof diagnostic==='function')diagnostic('runtime.placeholder_error',evidence,'error');
+ }
+ if(/ResizeObserver loop (limit exceeded|completed with undelivered notifications)/i.test(String(event.message||''))){event.preventDefault();return;}const el=document.getElementById('message');if(el){el.textContent='Extension script error: '+(event.message||'Unknown error');el.className='message error';}});
 window.addEventListener('unhandledrejection',event=>{const el=document.getElementById('message');if(el){el.textContent='Extension startup error: '+String(event.reason?.message||event.reason||'Unknown rejection');el.className='message error';}});
 /* Organization-scoped extension data. No PAT, passwords, or browser-local sprint store. */
 const $=id=>document.getElementById(id);
@@ -227,7 +234,7 @@ async function renameWorkspace(){const w=activeWorkspace();if(!w)return;
 }
 async function archiveWorkspace(){return gs40CloseWorkspace();}
 
-function clearWorkspaceViews(){items=[];assignedItems=[];ancestorItems=[];browserItems=[];browserSelection.clear();nearbyResults=[];++browserSequence;++assignedLoadSequence;renderBrowser();renderBacklog();renderBoard();renderSprintHealth();}
+function clearWorkspaceViews(){items=[];assignedItems=[];ancestorItems=[];browserItems=[];browserSelection.clear();gs52QueueDetails.clear();nearbyResults=[];++browserSequence;++assignedLoadSequence;renderBrowser();renderBacklog();renderBoard();renderSprintHealth();}
 async function switchWorkspace(){
  const destination=$('workspacePicker').value;
  $('workspacePicker').value=activeWorkspaceId;
@@ -486,12 +493,60 @@ async function searchMentionIdentities(term){
 }
 // Local UI preferences are scoped to the Azure DevOps user and organization.
 let browserItems=[],browserSequence=0,contextKey='',browserBusy=false,contextHydrating=false;
-const browserSelection=new Set();let bulkBusy=false;
+const GS50_PREF_COLLECTION='global-sprints-user-preferences-v1';
+let gs50RemotePreferenceId='',gs50RemotePreferenceTimer=null,gs50RemotePreferenceBusy=false,gs50PreferencePending=false;
+async function gs50LoadRemoteContext(){
+ if(!storage||!gs50RemotePreferenceId)return;
+ try {
+  const remote=await storage.getDocument(GS50_PREF_COLLECTION,gs50RemotePreferenceId);
+  const local=readContext();
+  if(remote?.settings && Number(remote.updatedAt||0)>Number(local.updatedAt||0)){
+   localStorage.setItem(contextKey,JSON.stringify(remote.settings));
+   diagnostic('ui.preferences.restored',{source:'extension_data',userScoped:true});
+  }
+ }catch(e){
+  if(e?.status!==404&&!/404|not found/i.test(String(e?.message||'')))diagnostic('ui.preferences.restore_failed',{reason:String(e?.message||e).slice(0,120)},'warn');
+ }
+}
+async function gs50SaveRemoteContext(){
+ if(gs50RemotePreferenceBusy){gs50PreferencePending=true;return;}
+ if(!storage||!gs50RemotePreferenceId)return;
+ gs50RemotePreferenceBusy=true;
+ try{
+  const settings=readContext();
+  let previous=null;
+  try{previous=await storage.getDocument(GS50_PREF_COLLECTION,gs50RemotePreferenceId);}
+  catch(e){if(e?.status!==404&&!/404|not found/i.test(String(e?.message||'')))throw e;}
+  const doc={id:gs50RemotePreferenceId,updatedAt:settings.updatedAt||Date.now(),settings};
+  if(previous?.__etag)doc.__etag=previous.__etag;
+  await storage.setDocument(GS50_PREF_COLLECTION,doc);
+ }catch(e){diagnostic('ui.preferences.save_failed',{reason:String(e?.message||e).slice(0,160)},'warn');}
+ finally{
+  gs50RemotePreferenceBusy=false;
+  if(gs50PreferencePending){gs50PreferencePending=false;gs50ScheduleRemoteContext();}
+ }
+}
+function gs50ScheduleRemoteContext(){
+ if(!gs50RemotePreferenceId)return;
+ clearTimeout(gs50RemotePreferenceTimer);
+ gs50RemotePreferenceTimer=setTimeout(()=>void gs50SaveRemoteContext(),700);
+}
+
+const browserSelection=new Set();const gs52QueueDetails=new Map();let bulkBusy=false;
+function gs52QueueWork(item){
+ if(!item||!currentSprint())return false;
+ const id=Number(item.id);if(!Number.isSafeInteger(id)||id<=0)return false;
+ if((currentSprint().itemIds||[]).some(value=>Number(value)===id))return false;
+ gs52QueueDetails.set(id,item);browserSelection.add(id);return true;
+}
+function gs52UnqueueWork(id){id=Number(id);browserSelection.delete(id);gs52QueueDetails.delete(id);}
+function gs52RefreshQueue(){renderBacklog();renderBrowser();renderSuggestions();updateBulkToolbar();}
+
 function readContext(){try{return JSON.parse(localStorage.getItem(contextKey)||'{}');}catch{return {};}}
 function rememberContext(){if(!contextKey||contextHydrating)return;try{localStorage.setItem(contextKey,JSON.stringify({
  workspace:activeWorkspaceId,workspaceSprints:{...(readContext().workspaceSprints||{}),[activeWorkspaceId]:$('sprintPicker').value},sprint:$('sprintPicker').value,boardMode:$('boardMode').value,boardDensity:$('boardDensity').value,
- activeTab:requestedTab,project:$('project').value,browseProject:$('browseProject').value,browseMode:$('browseMode').value
-}));}catch(e){console.warn('Unable to save local view preferences',e);}}
+ activeTab:requestedTab,project:$('project').value,browseProject:$('browseProject').value,browseMode:$('browseMode').value,updatedAt:Date.now()
+}));gs50ScheduleRemoteContext();}catch(e){console.warn('Unable to save local view preferences',e);}}
 function restoreContext(){
  const saved=readContext();
  for(const [id,key] of [['boardMode','boardMode'],['boardDensity','boardDensity'],['project','project'],['browseProject','browseProject'],['browseMode','browseMode']]){
@@ -559,19 +614,19 @@ function renderBrowser(){
  }
  const makeEntry=item=>{
   const row=document.createElement('div');row.className='browse-entry';
-  const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='browse-select';checkbox.setAttribute('aria-label',`Select work item ${item.id}`);checkbox.checked=browserSelection.has(item.id);checkbox.disabled=!sprint||bulkBusy;checkbox.onchange=()=>{if(!GS40Core.isTask(item)){checkbox.checked=false;void gs41OpenPackagePreview(item.id);return;}if(checkbox.checked)browserSelection.add(item.id);else browserSelection.delete(item.id);updateBulkToolbar();};
+  const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.className='browse-select';checkbox.setAttribute('aria-label',`Select work item ${item.id}`);checkbox.checked=browserSelection.has(item.id);checkbox.disabled=!sprint||bulkBusy;checkbox.onchange=()=>{if(checkbox.checked)gs52QueueWork(item);else gs52UnqueueWork(item.id);gs52RefreshQueue();};
   const title=document.createElement('span');title.className='browse-title';
   const a=document.createElement('a');a.textContent=`#${item.id}`;a.href=item.url||`${organizationApiBase()}/${encodeURIComponent(item.project)}/_workitems/edit/${item.id}`;a.target='_blank';a.rel='noopener noreferrer';
   title.append(a,document.createTextNode(` ${item.title} `));
   const meta=document.createElement('span');meta.className='muted';meta.textContent=`${item.type} · ${item.state}`;
   const btn=document.createElement('button');btn.className='secondary';
-  const included=!!sprint?.itemIds.includes(item.id);btn.textContent=GS40Core.isTask(item)?(included?'Already on sprint':browserSelection.has(item.id)?'Remove from queue':'Queue task'):(included?'Review story + children':'Preview story + children');btn.disabled=!sprint||(included&&GS40Core.isTask(item));
-  btn.onclick=()=>{if(!GS40Core.isTask(item))return void gs41OpenPackagePreview(item.id);if(browserSelection.has(item.id))browserSelection.delete(item.id);else browserSelection.add(item.id);renderBrowser();renderBacklog();};
+  const included=!!sprint?.itemIds.some(id=>Number(id)===Number(item.id));btn.textContent=included?'Already on sprint':browserSelection.has(item.id)?'Remove from queue':'Queue item';btn.disabled=!sprint||included||bulkBusy;
+  btn.onclick=()=>{if(browserSelection.has(item.id))gs52UnqueueWork(item.id);else gs52QueueWork(item);gs52RefreshQueue();};
   row.append(checkbox,title,meta,btn);
   if(!GS40Core.isTask(item)){
    const group=document.createElement('button');group.type='button';group.className='secondary';
    const visibleChildren=browserItems.filter(x=>Number(x.parentId)===Number(item.id)).length;
-   group.textContent=visibleChildren?`View ${visibleChildren}+ related items`:'View related items';
+   group.textContent=visibleChildren?`Preview package (${visibleChildren}+ related)`:'Preview work package';
    group.title='Resolve actual Azure DevOps child links, then add this work item and eligible descendants in one operation';
    group.disabled=!sprint||bulkBusy;
    group.onclick=()=>void gs40AddWorkPackage(item.id);
@@ -604,8 +659,8 @@ function updateBulkToolbar(){
 }
 function renderQueuedList(){
  const host=document.getElementById('gs-queued-list');if(!host)return;host.replaceChildren();
- const all=new Map([...items,...browserItems,...nearbyResults,...assignedItems].map(w=>[Number(w.id),w]));
- for(const id of browserSelection){const row=document.createElement('div');row.className='row';const item=all.get(Number(id));const label=document.createElement('span');label.textContent='#'+id+(item?' · '+item.title:'');const add=document.createElement('button');add.type='button';add.textContent='Add to board';add.disabled=bulkBusy;add.onclick=()=>item&&!GS40Core.isTask(item)?void gs41OpenPackagePreview(item.id):bulkAssign(true,[id]);const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.textContent='Remove from queue';remove.onclick=()=>{browserSelection.delete(id);renderBrowser();renderBacklog();};row.append(label,add,remove);host.append(row);}
+ const all=new Map([...items,...browserItems,...nearbyResults,...assignedItems,...gs52QueueDetails.values()].map(w=>[Number(w.id),w]));
+ for(const id of browserSelection){const row=document.createElement('div');row.className='row';const item=all.get(Number(id));const label=document.createElement('span');label.textContent='#'+id+(item?' · '+item.title:'');const add=document.createElement('button');add.type='button';add.textContent='Add to board';add.disabled=bulkBusy;add.onclick=()=>bulkAssign(true,[id]);const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.textContent='Remove from queue';remove.onclick=()=>{gs52UnqueueWork(id);gs52RefreshQueue();};row.append(label,add,remove);host.append(row);}
 }
 async function bulkAssign(add,onlyIds=null){
  if(bulkBusy||!browserSelection.size)return;
@@ -614,26 +669,28 @@ async function bulkAssign(add,onlyIds=null){
  const ids=onlyIds||[...browserSelection];bulkBusy=true;updateBulkToolbar();
  try{
   const changed=ids.filter(id=>add?!sprint.itemIds.includes(id):sprint.itemIds.includes(id));
-  if(!changed.length){notify('All selected items already have the requested sprint membership.');return;}
+  if(!changed.length){if(add){for(const id of ids)gs52UnqueueWork(id);gs52RefreshQueue();}notify('All selected items already have the requested sprint membership.');return;}
   const selected=new Set(changed);
   const ok=await persist(r=>{
    const target=r.sprints.find(x=>x.id===sprint.id);
    if(!target)throw Error('Selected sprint is no longer available.');
    target.itemIds=add?[...new Set([...target.itemIds,...changed])]:target.itemIds.filter(id=>!selected.has(id));
   });
-  if(ok){for(const id of ids)browserSelection.delete(id);await loadAssignedItems();renderBacklog();renderSuggestions();renderBoard();notify(`${changed.length} work item(s) ${add?'added to':'removed from'} the sprint.`);}
+  if(ok){for(const id of ids)gs52UnqueueWork(id);await loadAssignedItems();renderBacklog();renderSuggestions();renderBoard();notify(`${changed.length} work item(s) ${add?'added to':'removed from'} the sprint.`);}
  }catch(e){notify('Unable to update selected work items: '+e.message,true);}
  finally{bulkBusy=false;renderBrowser();}
 }
 function initBulkControls(){
- $('browseSelectAll').onclick=()=>{for(const item of browserItems)browserSelection.add(item.id);renderBrowser();};
- $('browseClearSelection').onclick=()=>{browserSelection.clear();renderBrowser();renderBacklog();};
+ $('browseSelectAll').onclick=()=>{for(const item of browserItems)gs52QueueWork(item);gs52RefreshQueue();};
+ $('browseClearSelection').onclick=()=>{browserSelection.clear();gs52QueueDetails.clear();gs52RefreshQueue();};
  $('browseBulkAdd').onclick=()=>bulkAssign(true);const queueButton=document.getElementById('gs-add-queued');if(queueButton)queueButton.onclick=()=>bulkAssign(true);
  $('browseBulkRemove').onclick=()=>bulkAssign(false);
  updateBulkToolbar();
 }
 initBulkControls();
-async function init(){try{
+gs50BindLifecycle();
+gs50BindEffort();
+async function init(){const gs51StartupAt=performance.now();try{
  // Module evaluation has completed; no tab renderers run in the temporal dead zone.
  const startupNavigationGeneration=navigationGeneration;
  const startupTab=readStartupTab();
@@ -655,9 +712,16 @@ async function init(){try{
   token=await sdk.getAccessToken();if(!token)throw Error('Azure DevOps did not provide an access token.');roomRestoreVerified();renderRoomStatus();void checkRoom('entitlement');
   const service=await sdk.getService('ms.vss-features.extension-data-service');storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
   try{registry=await storage.getDocument(COLLECTION,ROOT);}catch(e){if(e.status!==404 && !/404|not found/i.test(String(e.message)))throw e;registry={id:ROOT,sprints:[]};}
-  try{await loadProjects();}catch(error){diagnostic('startup.projects_unavailable',{reason:String(error?.name||'api')},'error');notify('Project list unavailable: '+error.message,true);projects=[];}
-  await migrateWorkspaces();
+  // These independent reads previously serialized startup. Keep migration after project discovery.
   contextKey='pnpc-gs-ui:'+encodeURIComponent(organizationApiBase())+':'+encodeURIComponent(sdk.getUser?.()?.id||'anonymous');
+  gs50RemotePreferenceId='user-'+String(sdk.getUser?.()?.id||'anonymous').replace(/[^a-z0-9-]/gi,'-');
+  const gs51ReadsAt=performance.now();
+  await Promise.all([
+   loadProjects().catch(error=>{diagnostic('startup.projects_unavailable',{reason:String(error?.name||'api')},'error');notify('Project list unavailable: '+error.message,true);projects=[];}),
+   gs50LoadRemoteContext()
+  ]);
+  diagnostic('startup.independent_reads',{elapsedMs:Math.round(performance.now()-gs51ReadsAt)});
+  await migrateWorkspaces();
   const savedContext=readContext();const savedWorkspace=savedContext.workspace;
   contextHydrating=true;
   try{renderWorkspacePicker(savedWorkspace);syncWorkspaceProjects();renderWorkspaceConfiguration();populateBrowseProjects();const lastSprint=restoreContext();renderSprintPicker(lastSprint);syncPlanScope();renderWorkspaceSchedules();renderDeletionAudit();renderBoard();renderHistory();gs40ReadRetro();}
@@ -672,11 +736,12 @@ async function init(){try{
   // Reveal the navigation and its selected panel together; never expose the default Board first.
   startupTabReady=true;
   document.body.classList.remove('gs-initializing');
+  diagnostic('startup.interactive',{elapsedMs:Math.round(performance.now()-gs51StartupAt),tab:selected});
   if(!initialTabRendered)diagnostic('ui.tab.initial_render_incomplete',{tab:selected},'error');
   rememberContext();if(initialTabRendered)notify('Connected. Restoring assigned work items…');
   // Work-item hydration is independent of the extension host load handshake.
   void loadAssignedItems().catch(e=>{diagnostic('startup.board_restore_failed',{message:String(e.message||e)},'error');notify('Board restoration failed: '+e.message,true);});
-}catch(e){startupTabReady=true;document.body.classList.remove('gs-initializing');diagnostic('startup.failed',{message:String(e.message||e)},'error');notify('Global Sprints initialization failed: '+e.message,true);try{sdk?.notifyLoadFailed(e.message);}catch{}}}
+}catch(e){startupTabReady=true;document.body.classList.remove('gs-initializing');diagnostic('startup.failed',{message:String(e.message||e),elapsedMs:Math.round(performance.now()-gs51StartupAt)},'error');notify('Global Sprints initialization failed: '+e.message,true);try{sdk?.notifyLoadFailed(e.message);}catch{}}}
 async function loadProjects(){
  const data=await api('/_apis/projects?stateFilter=wellFormed&$top=200&api-version=7.1');
  projects=data.value||[];
@@ -717,7 +782,7 @@ async function saveProjectPreferences(){
  return ok;
 }
 function renderSprintPicker(preferred){const p=$('sprintPicker');const selected=preferred||p.value;p.replaceChildren(new Option('Select a sprint',''));workspaceSprints().forEach(s=>p.add(new Option(s.name,s.id)));p.value=workspaceSprints().some(s=>s.id===selected)?selected:'';activeSprintId=p.value;renderSprintFields();if($('planScope'))syncPlanScope();rememberContext();}
-function renderSprintFields(){const s=registry.sprints.find(x=>x.id===$('sprintPicker').value);$('sprintName').value=s?.name||'';$('start').value=s?.start||'';$('end').value=s?.end||'';$('goal').value=s?.goal||'';$('status').value=s?.status||'Planning';savedSprintForm=sprintForm();updateDirty();renderGuidance();renderBacklog();renderBrowser();renderBoard();renderHistory();renderCeremonies();renderWorkspaceSchedules();renderSprintHealth();renderPmAssistance();renderDeletionAudit();renderBoardDrafts();}
+function renderSprintFields(){const s=registry.sprints.find(x=>x.id===$('sprintPicker').value);$('sprintName').value=s?.name||'';$('start').value=s?.start||'';$('end').value=s?.end||'';$('goal').value=s?.goal||'';$('status').value=s?.status||'Planning';savedSprintForm=sprintForm();updateDirty();renderGuidance();renderBacklog();renderBrowser();renderBoard();renderHistory();renderCeremonies();renderWorkspaceSchedules();renderSprintHealth();renderPmAssistance();renderDeletionAudit();renderBoardDrafts();gs50RenderLifecycle();}
 async function persist(change,render=true,announce=true,localFeedback=null){
  if(busy){if(localFeedback)localFeedback('An operation is already in progress. Please wait.',true);else notify('An operation is already in progress. Please wait.',true);return false;}
  busy=true;if(localFeedback)localFeedback('Saving changes…');else notify('Saving changes…');
@@ -764,6 +829,104 @@ async function saveSprint(){
  if(ok){renderSprintPicker(id);syncPlanScope();await loadAssignedItems();notify(`Sprint "${name}" saved successfully.`);}
  return ok;
 }
+
+// v1.0.52 Global Sprint lifecycle: explicitly separate delivery cycles from workspace archives.
+function gs50IsOpenWorkItem(w){
+ const category=workflowCategory(w);
+ // ADO-defined categories are authoritative. A Done/Closed lane override is also completion.
+ const native=String(category||'').toLowerCase(),board=boardColumn(w);
+ return !isRemoved(w)&&board!=='Done'&&board!=='Closed'&&
+  !['done','closed','completed','removed'].includes(native);
+}
+function gs50RolloverSource(){
+ const target=currentSprint();
+ return workspaceSprints().filter(x=>x.id!==target?.id&&
+  (x.itemIds||[]).length&&(!target?.start||!x.start||x.start<=target.start))
+ .sort((a,b)=>String(b.end||b.start||'').localeCompare(String(a.end||a.start||'')));
+}
+function gs50RenderLifecycle(){
+ const selector=$('gs50SourceSprint'),status=$('gs50LifecycleStatus'),done=$('gs50CompleteSprint'),roll=$('gs51RolloverSprint'),carry=$('gs50CarryForward');
+ if(!selector||!status)return;
+ const selected=selector.value,sp=currentSprint();
+ selector.replaceChildren(new Option('Select prior sprint',''));
+ gs50RolloverSource().forEach(source=>selector.add(new Option(source.name+' · '+source.status,source.id)));
+ if([...selector.options].some(o=>o.value===selected))selector.value=selected;
+ else if(selector.options.length===2)selector.selectedIndex=1;
+ done.disabled=!sp||/^(closed|completed|complete)$/i.test(String(sp.status||''));
+ if(roll)roll.disabled=done.disabled;
+ carry.disabled=!sp||!selector.value;
+ status.textContent=!sp?'Select a Global Sprint to manage its delivery cycle.':
+ /^(closed|completed|complete)$/i.test(String(sp.status||''))?
+ 'This sprint is complete. History stays available; select another sprint to continue delivery.':
+ 'Complete Sprint finalizes this cycle. Carry Forward adds open work to the selected sprint without removing historical membership.';
+}
+async function gs50ReadOpenItems(source){
+ const ids=[...new Set((source.itemIds||[]).map(Number).filter(Number.isSafeInteger))];
+ const result=[];
+ for(let i=0;i<ids.length;i+=100){
+  const batch=await api('/_apis/wit/workitemsbatch?api-version=7.1',{
+   method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({ids:ids.slice(i,i+100),errorPolicy:'Omit'})});
+  result.push(...(batch.value||[]).map(normalizeItem));
+ }
+ if(result.length!==ids.length)throw Error(`${ids.length-result.length} source work item(s) could not be loaded. No changes were made.`);
+ const types=[...new Map(result.filter(w=>w.project&&w.type).map(w=>[workflowKey(w),w])).values()];
+ const metadata=await Promise.allSettled(types.map(w=>getStates(w)));
+ if(metadata.some(x=>x.status==='rejected'))throw Error('Source workflow categories could not be verified. Refresh and try again.');
+ return result.filter(gs50IsOpenWorkItem);
+}
+async function gs50CarryForward(){
+ const target=currentSprint(),source=registry.sprints.find(x=>x.id===$('gs50SourceSprint')?.value);
+ if(!target||!source||source.id===target.id)return notify('Select the new sprint and a distinct prior sprint.',true);
+ if(!(await guardSprint()))return;
+ let open;
+ try{open=await gs50ReadOpenItems(source);}
+ catch(e){diagnostic('sprint.carry_forward.lookup_failed',{reason:String(e.message).slice(0,160)},'error');return notify(e.message,true);}
+ const available=open.filter(w=>!(target.itemIds||[]).some(id=>Number(id)===Number(w.id)));
+ if(!available.length)return notify('No additional open or in-progress work to carry forward.');
+ if(!confirm(`Carry ${available.length} open or in-progress item(s) from "${source.name}" to "${target.name}"? Previous sprint history and native Azure DevOps iterations remain unchanged.`))return;
+ const changed=available.map(w=>Number(w.id));
+ const ok=await persist(r=>{
+  const destination=r.sprints.find(x=>x.id===target.id);
+  if(!destination||destination.workspaceId!==source.workspaceId)throw Error('Target sprint changed.');
+  destination.itemIds=[...new Set([...(destination.itemIds||[]),...changed])];
+  destination.rolloverHistory||=[];
+  destination.rolloverHistory.push({at:new Date().toISOString(),sourceSprintId:source.id,itemIds:changed,action:'carry-forward'});
+ },false);
+ if(ok){
+  diagnostic('sprint.carry_forward',{source:source.id,destination:target.id,count:changed.length});
+  await loadAssignedItems();gs50RenderLifecycle();renderHistory();renderSprintHealth();
+  notify(`Carried forward ${changed.length} item(s). Original sprint memberships remain in history.`);
+ }
+}
+async function gs50CompleteSprint(){
+ const sp=currentSprint();if(!sp)return notify('Select a sprint.',true);
+ if(/^(closed|completed|complete)$/i.test(String(sp.status||'')))return notify('This sprint is already complete.');
+ if(!(await guardSprint()))return;
+ // Unlike workspace closeout, this action never interacts with Outlook.
+ if(!confirm(`Complete "${sp.name}"? This marks the Global Sprint complete and preserves its assignments, history, workspace and all Outlook meetings. Use Carry Forward separately to move unfinished work.`))return;
+ const when=new Date().toISOString();
+ const ok=await persist(r=>{
+  const target=r.sprints.find(x=>x.id===sp.id);
+  if(!target||target.workspaceId!==activeWorkspaceId)throw Error('Sprint changed during closeout.');
+  if(/^(closed|completed|complete)$/i.test(String(target.status||'')))throw Error('Sprint already completed.');
+  target.status='Closed';target.completedAt=when;
+  target.lifecycleEvents||=[];target.lifecycleEvents.push({at:when,action:'complete-sprint'});
+ },false);
+ if(ok){
+  diagnostic('sprint.completed',{sprintId:sp.id,at:when});
+  renderSprintPicker(sp.id);gs50RenderLifecycle();renderVelocityBurndown();
+  notify('Sprint completed. Workspace and Outlook schedules are unchanged. Select or create the next sprint; use Carry Forward for unfinished work.');
+ }
+}
+function gs50BindLifecycle(){
+ $('gs50CompleteSprint')?.addEventListener('click',()=>void gs50CompleteSprint());
+ $('gs51RolloverSprint')?.addEventListener('click',()=>void gs51StartRollover());
+ $('gs50CarryForward')?.addEventListener('click',()=>void gs50CarryForward());
+ $('gs50SourceSprint')?.addEventListener('change',gs50RenderLifecycle);
+ gs50RenderLifecycle();
+}
+
 // Sprint selection is personal UI context; sprint membership and execution are shared.
 // Always reload the organization registry before switching to another member's sprint.
 async function refreshSharedRegistryForExecution(){
@@ -843,10 +1006,10 @@ function renderSuggestions(){
   const b=document.createElement('button');b.type='button';b.setAttribute('role','option');
   const main=document.createElement('span');const parent=[...browserItems,...items,...assignedItems].find(x=>Number(x.id)===Number(w.parentId));main.textContent=`${parent?'↳ ':''}#${w.id} · ${w.title}${parent?' (under #'+parent.id+')':''}`;if(parent)main.style.paddingLeft='14px';
   const sub=document.createElement('span');sub.className='muted';sub.textContent=`${w.type||'Work Item'} · ${w.project} · ${w.state}`;
-  b.append(main,sub);b.disabled=!currentSprint()||(GS40Core.isTask(w)&&(currentSprint().itemIds.includes(w.id)||browserSelection.has(w.id)));b.title=GS40Core.isTask(w)?'Queue this task':`Preview #${w.id} and its Azure DevOps child work before adding`; b.onclick=()=>{if(!currentSprint()||(currentSprint().itemIds.includes(w.id)&&GS40Core.isTask(w)))return;if(!GS40Core.isTask(w))return void gs41OpenPackagePreview(w.id);if(browserSelection.has(w.id))return;if(!items.some(x=>x.id===w.id))items.push(w);browserSelection.add(w.id);renderBacklog();renderBrowser();renderSuggestions();updateBulkToolbar();};target.append(b);
+  b.append(main,sub);const included=(currentSprint()?.itemIds||[]).some(id=>Number(id)===Number(w.id));b.disabled=!currentSprint()||included||browserSelection.has(w.id);b.title=included?'Already on this sprint':browserSelection.has(w.id)?'Already queued':'Queue this item without adding it to the Board';b.onclick=()=>{if(!gs52QueueWork(w))return;gs52RefreshQueue();};target.append(b);
   if(!GS40Core.isTask(w)){
    const add=document.createElement('button');add.type='button';add.className='secondary';
-   add.textContent='Preview work package';add.disabled=!currentSprint();
+   add.textContent='Optional: preview package';add.disabled=!currentSprint();
    add.title='Add work package directly to the sprint; fetch associated children from Azure DevOps';
    add.onclick=()=>void gs40AddWorkPackage(w.id);
    target.append(add);
@@ -892,12 +1055,11 @@ function renderBacklog(){
   const actions=document.createElement('td');
   const included=!!sprint?.itemIds.some(id=>Number(id)===Number(w.id));
   const button=document.createElement('button');button.className='secondary';button.type='button';
-  button.textContent=GS40Core.isTask(w)?(included?'Already on sprint':browserSelection.has(w.id)?'Remove from queue':'Queue task'):(included?'Review story + children':'Preview story + children');
-  button.disabled=!sprint||(included&&GS40Core.isTask(w));
+  button.textContent=included?'Already on sprint':browserSelection.has(w.id)?'Remove from queue':'Queue item';
+  button.disabled=!sprint||included||bulkBusy;
   button.onclick=()=>{
-   if(!GS40Core.isTask(w))return void gs41OpenPackagePreview(w.id);
-   if(browserSelection.has(w.id))browserSelection.delete(w.id);else browserSelection.add(w.id);
-   renderBacklog();renderBrowser();updateBulkToolbar();
+   if(browserSelection.has(w.id))gs52UnqueueWork(w.id);else gs52QueueWork(w);
+   gs52RefreshQueue();
   };
   actions.append(button);tr.append(actions);body.append(tr);
  }
@@ -1051,7 +1213,7 @@ const LANE_PRESETS={'Backlog / Planned':'To Do','Ready to Start':'To Do','Active
 const LANE_CATEGORIES=['To Do','In Progress','Done','Closed'];
 let diagnosticEvents=[];const DIAG_KEY='pnpc-global-sprints-diagnostics-v2';
 const DIAG_LIMIT=600;
-const DIAG_VERSION='1.0.49';
+const DIAG_VERSION='1.0.52';
 let diagnosticSessionId='';
 // Production diagnostic payloads are deliberately numeric/boolean or finite enums.
 // Free-form strings (including messages and exception text) must never be exported.
@@ -2680,6 +2842,54 @@ function renderReportDashboard(){const host=$('reportDashboard');if(!host)return
  if(packages)gs40RenderReportDrilldown(packages,work);
  renderVelocityBurndown();
 }
+
+// Display-only estimate attribution. Snapshot records and ADO field history are immutable.
+const GS50_EFFORT_MODES=new Set(['baseline','actual','snapshot']);
+function gs50EffortMode(sprint){const v=sprint?.effortAllocationMode;return GS50_EFFORT_MODES.has(v)?v:'baseline';}
+function gs50BindEffort(){
+ const picker=$('gs50EffortMode');if(!picker)return;
+ picker.addEventListener('change',async()=>{
+  const sp=currentSprint();if(!sp)return;
+  const value=picker.value;
+  if(!GS50_EFFORT_MODES.has(value))return;
+  const ok=await persist(r=>{
+   const target=r.sprints.find(s=>s.id===sp.id);
+   if(!target)throw Error('Sprint unavailable.');
+   target.effortAllocationMode=value;
+   target.lifecycleEvents||=[];
+   target.lifecycleEvents.push({at:new Date().toISOString(),action:'effort-allocation-changed',mode:value});
+  },false,false);
+  if(ok){diagnostic('report.effort_mode_changed',{mode:value});renderVelocityBurndown();}
+  else picker.value=gs50EffortMode(currentSprint());
+ });
+}
+function gs50DisplayObservations(snaps,mode){
+ if(mode==='actual')return snaps.map(x=>({...x,items:x.items}));
+ const first=new Map(),initial=new Map((snaps[0]?.items||[]).map(w=>[Number(w.id),w]));
+ if(mode==='baseline'){
+  for(const snap of snaps)for(const w of snap.items){
+   const id=Number(w.id);
+   if(!initial.has(id)||first.has(id))continue;
+   const raw=w.effort??w.storyPoints;
+   if(raw!==null&&raw!==undefined&&raw!==''&&Number(raw)>0)
+    first.set(id,{effort:w.effort,storyPoints:w.storyPoints});
+  }
+ }
+ return snaps.map(snap=>({...snap,items:snap.items.map(w=>{
+  const id=Number(w.id);
+  if(mode==='baseline'&&first.has(id)){
+   const earlier=first.get(id);
+   const current=w.effort??w.storyPoints;
+   if(current===null||current===undefined||current===''||Number(current)===0)return {...w,...earlier};
+  }
+  if(mode==='snapshot'&&initial.has(id)){
+   const base=initial.get(id);
+   return {...w,effort:base.effort,storyPoints:base.storyPoints};
+  }
+  return w;
+ })}));
+}
+
 function reportCompletedState(w){
  // New snapshots retain the sprint-specific delivery stage as-of capture.
  // Older immutable snapshots retain their recorded native category; never
@@ -2694,7 +2904,9 @@ function reportCommittedProgress(baseline,observed){
  return GS40Core.progress(baseline,observed,reportCompletedState,w=>!isRemoved(w));
 }
 function renderVelocityBurndown(){
- const velocity=$('reportVelocity'),burn=$('reportBurndown');if(!velocity||!burn)return;velocity.replaceChildren();burn.replaceChildren();const s=currentSprint();if(!s)return;
+ const velocity=$('reportVelocity'),burn=$('reportBurndown');if(!velocity||!burn)return;velocity.replaceChildren();burn.replaceChildren();const s=currentSprint();const modePicker=$('gs50EffortMode');
+ if(modePicker){modePicker.disabled=!s;modePicker.value=gs50EffortMode(s);$('gs50EffortModeStatus').textContent=s?'Per-sprint setting · '+s.name:'';}
+ if(!s)return;
  // Velocity compares PREVIOUS sprints only. A current-sprint progress bar is
  // not historical velocity, and missing snapshots are unknown rather than zero.
  const today=reportToday(),history=workspaceSprints().filter(sp=>sp.id!==s.id&&sp.start&&sp.end&&reportSafeDate(sp.end)&&(sp.end<today||/^(closed|complete|completed)$/i.test(String(sp.status||'')))).sort((a,b)=>a.start.localeCompare(b.start)).slice(-8);
@@ -2723,7 +2935,8 @@ function renderVelocityBurndown(){
   if(committed&&!reportCoverage().missing.length){const progress=reportCommittedProgress(live,live);burn.append(reportNode('p','gs-health-note',`Live sprint progress: ${progress.completed} completed points, ${progress.remaining} remaining points (${progress.completedItems}/${progress.totalItems} executable items).`));}
   if(committed&&!reportCoverage().missing.length)reportEmptyChart(burn,'No burndown trend yet','Current progress is shown above. A burndown line needs observations from at least two different dates; no observations have been recorded.');else reportEmptyChart(burn,'Burndown history not yet available','A dated trend needs recorded observations.');return;
  }
- const base=snaps[0].items;const data=snaps.map(x=>({day:reportObservationDay(x.at),...reportCommittedProgress(x.items,x.items)}));const unique=[...new Map(data.map(x=>[x.day,x])).values()];const latest=data[data.length-1];
+ const mode=typeof gs50EffortMode==='function'?gs50EffortMode(s):'actual',displaySnaps=typeof gs50DisplayObservations==='function'?gs50DisplayObservations(snaps,mode):snaps;
+ const base=displaySnaps[0].items;const data=displaySnaps.map(x=>({day:reportObservationDay(x.at),...reportCommittedProgress(x.items,x.items)}));const unique=[...new Map(data.map(x=>[x.day,x])).values()];const latest=data[data.length-1];
  const live=reportWork();if(live.length===new Set((s.itemIds||[]).map(Number)).size || (s.itemIds||[]).every(id=>[...items,...assignedItems].some(w=>Number(w.id)===Number(id)))){const current=reportCommittedProgress(live,live);burn.append(reportNode('p','gs-health-note',`Live sprint progress: ${current.completed} completed points, ${current.remaining} remaining points (${current.completedItems}/${current.totalItems} executable items). Historical charts update only from saved observations.`));}
  burn.append(reportNode('p','muted',`Last recorded observation: ${latest.completed} completed points, ${latest.remaining} remaining points (${latest.completedItems} of ${latest.totalItems} executable items completed).`));
  if(data.some(p=>p.total!==data[0].total||p.totalItems!==data[0].totalItems))burn.append(reportNode('p','gs-health-note','Sprint membership or estimates changed between recorded observations. The actual line reflects each dated observation; the ideal line is based on the earliest recorded baseline and is not a fixed-scope comparison.')); 
@@ -3552,8 +3765,62 @@ $('cadenceApply')?.addEventListener('click',applyCadence);
 $('cadenceDemo')?.addEventListener('click',renderCadenceDemo);
 renderCadence();
 
+// v1.0.52: current-sprint-driven, one-save completion and successor creation.
+let gs51RolloverSourceId=null,gs51RolloverBusy=false;
+function gs51SprintClosed(s){return /^(closed|completed|complete)$/i.test(String(s?.status||''));}
+function gs51SuccessorName(source,sprints){
+ const match=/^(.*?)(\d+)$/.exec(String(source.name||'').trim());
+ const base=match?match[1]:'Sprint ',initial=match?Number(match[2])+1:sprints.length+1;
+ let n=initial,name='';
+ do{name=base+n++;}while(sprints.some(x=>x.name.toLowerCase()===name.toLowerCase()));
+ return name;
+}
+async function gs51StartRollover(){
+ const source=currentSprint();
+ if(!source)return notify('Select the sprint you want to complete.',true);
+ if(gs51SprintClosed(source))return notify('This sprint is already complete. Use New Sprint to create a separate cycle.',true);
+ if(!(await guardSprint()))return;
+ gs51RolloverSourceId=source.id;
+ openNewSprintDialog(source);
+ $('newSprintTitle').textContent='Complete & Rollover · '+source.name;
+ $('gs51RolloverExplanation').classList.remove('hidden');
+ $('newSprintCreate').textContent='Complete & Create Sprint';
+ $('newSprintName').value=gs51SuccessorName(source,workspaceSprints());
+ $('newSprintGoal').value='';
+ const start=source.end?cadenceDate(source.end,1):'';
+ if(start){
+  $('newSprintStart').value=start;
+  const days=source.start&&source.end?Math.round((Date.parse(source.end+'T12:00:00Z')-Date.parse(source.start+'T12:00:00Z'))/86400000)+1:14;
+  if(days%7===0&&days>=7&&days<=28){$('newSprintMethod').value='cadence';$('newSprintWeeks').value=String(days/7);}
+  else{$('newSprintMethod').value='manual';$('newSprintEnd').value=cadenceDate(start,Math.max(1,days)-1);}
+ }
+ updateNewSprintPreview();
+}
+function gs51ResetRolloverDialog(){
+ gs51RolloverSourceId=null;
+ $('newSprintTitle').textContent='Create New Sprint';
+ $('gs51RolloverExplanation').classList.add('hidden');
+ $('newSprintCreate').textContent='Create Sprint';
+}
+async function gs51CommitRollover({source,name,start,end,goal,openIds}){
+ const targetId=crypto.randomUUID(),at=new Date().toISOString();
+ const ok=await persist(r=>{
+  const previous=r.sprints.find(x=>x.id===source.id);
+  if(!previous||previous.workspaceId!==source.workspaceId||gs51SprintClosed(previous))throw Error('Source sprint was changed or already completed.');
+  if(r.sprints.some(x=>x.workspaceId===source.workspaceId&&x.name.toLowerCase()===name.toLowerCase()))throw Error('Sprint name is already taken.');
+  previous.status='Closed';previous.completedAt=at;previous.lifecycleEvents||=[];
+  previous.lifecycleEvents.push({at,action:'complete-and-rollover',destinationSprintId:targetId});
+  const ids=[...new Set(openIds)];
+  r.sprints.push({id:targetId,workspaceId:source.workspaceId,name,start,end,goal,status:'Planning',itemIds:ids,snapshots:[],
+   rolloverHistory:[{at,action:'carry-forward',sourceSprintId:source.id,itemIds:ids}]});
+ },false);
+ if(!ok)return false;
+ diagnostic('sprint.rollover',{sourceSprintId:source.id,destinationSprintId:targetId,carried:openIds.length});
+ return targetId;
+}
 // Unified sprint creation. Uses the same workspace sprint collection as Save Sprint.
-function openNewSprintDialog(){
+function openNewSprintDialog(source=null){
+ if(!source)gs51ResetRolloverDialog();
  const sprints=workspaceSprints().filter(s=>s.start).sort((a,b)=>a.start.localeCompare(b.start));
  const latest=sprints.reduce((best,s)=>!best||((s.end||s.start)>(best.end||best.start))?s:best,null);
  const nextStart=latest?.end?cadenceDate(latest.end,1):new Date().toISOString().slice(0,10);
@@ -3570,7 +3837,7 @@ function openNewSprintDialog(){
  $('sprintGuideHide').checked=guideHidden();
  $('newSprintName').focus();
 }
-function closeNewSprintDialog(){$('newSprintDialog').classList.add('hidden');}
+function closeNewSprintDialog(){if(gs51RolloverBusy)return;$('newSprintDialog').classList.add('hidden');gs51ResetRolloverDialog();}
 function updateNewSprintPreview(){
  const manual=$('newSprintMethod').value==='manual';
  $('newSprintWeeksWrap').classList.toggle('hidden',manual);
@@ -3586,7 +3853,35 @@ async function createNewSprintFromDialog(){
  if(!activeWorkspaceId)return notify('Select a workspace first.',true);
  if(!name||!start||!end||end<start)return notify('Enter a name and valid sprint dates.',true);
  if(workspaceSprints().some(s=>s.name.toLowerCase()===name.toLowerCase()))return notify('A sprint with this name already exists in this workspace.',true);
- const id=crypto.randomUUID(),goal=$('newSprintGoal').value.trim();
+ const goal=$('newSprintGoal').value.trim();
+ if(gs51RolloverSourceId){
+  const source=registry.sprints.find(x=>x.id===gs51RolloverSourceId);
+  if(!source||source.workspaceId!==activeWorkspaceId||gs51SprintClosed(source))return notify('The source sprint changed. Close this dialog and retry.',true);
+  if(gs51RolloverBusy)return;
+  gs51RolloverBusy=true;
+  $('newSprintCreate').disabled=true;
+  $('newSprintCancel').disabled=true;
+  $('newSprintClose').disabled=true;
+  try{
+   // Verify current native states before changing either sprint. A failed lookup changes nothing.
+   notify('Checking unfinished work before rollover…');
+   const open=await gs50ReadOpenItems(source);
+   const ids=[...new Set(open.map(w=>Number(w.id)))];
+   if(!confirm(`Complete "${source.name}" and create "${name}" (${start} to ${end})?\n\nCarry forward ${ids.length} currently unfinished work item(s). Previous membership, historical reports, native Azure DevOps iterations, and Outlook meetings remain unchanged.`))return;
+   const targetId=await gs51CommitRollover({source,name,start,end,goal,openIds:ids});
+   if(!targetId)return;
+   gs51RolloverSourceId=null;
+   $('newSprintDialog').classList.add('hidden');
+   gs51ResetRolloverDialog();
+   renderSprintPicker(targetId);
+   try{await loadAssignedItems();}catch(error){diagnostic('sprint.rollover.board_reload_failed',{message:String(error.message||error).slice(0,140)},'warn');}
+   rememberContext();
+   notify(`Completed "${source.name}" and created "${name}" with ${ids.length} unfinished item(s). Outlook meetings and source iteration paths were not changed.`);
+  }catch(error){diagnostic('sprint.rollover.failed',{message:String(error.message||error).slice(0,160)},'error');notify('Rollover could not complete: '+error.message,true);}
+  finally{gs51RolloverBusy=false;$('newSprintCreate').disabled=false;$('newSprintCancel').disabled=false;$('newSprintClose').disabled=false;}
+  return;
+ }
+ const id=crypto.randomUUID();
  const ok=await persist(r=>{r.sprints.push({id,workspaceId:activeWorkspaceId,name,start,end,goal,status:'Planning',itemIds:[],snapshots:[]});},false);
  if(!ok)return;
  const wasGuided=sprintGuideInUse;
@@ -3883,7 +4178,7 @@ for(const [id,op] of [['licenseRoomCheck','entitlement'],['licenseRoomTrial','tr
 }
 
 
-/* BEGIN generated v1.0.49 runtime */
+/* BEGIN generated v1.0.52 runtime */
 // v1.0.40 features share the existing Azure DevOps module scope.
 // This file is inserted into the application module by build.py, before init().
 let gs40BulkCancelBusy=false;
@@ -4531,7 +4826,7 @@ const GS46Board=(()=>{
 })();
 GS46Board.start();
 
-/* END generated v1.0.49 runtime */
+/* END generated v1.0.52 runtime */
 
 init();
 

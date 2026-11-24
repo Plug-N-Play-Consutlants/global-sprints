@@ -1,0 +1,15 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const source=fs.readFileSync('src/app-main.js','utf8'),css=fs.readFileSync('index.html','utf8');
+assert.match(source,/DIAG_VERSION='1\.0\.63'/);
+assert.match(source,/response\.status===401\|\|response\.status===203/ ,'read-only ADO requests can renew on stale auth');
+assert.match(source,/if\(isWrite\)GS44Session\.beginWrite\(\)/,'write operations remain separate');
+assert.match(source,/startup\.storage_auth_retry/,'one-time storage authorization recovery');
+assert.match(source,/board\.post_write_refresh_failed/,'post-PATCH errors separately classified');
+assert.match(source,/gs54NestedParent\(w\)/,'nested task cards avoided when parent visible');
+assert.match(source,/allowIndividualTaskCards===true/,'default individual task cards disabled');
+assert.match(css,/id="gs54AllowIndividualTasks"/);
+assert.match(css,/gs54-card-meta/);
+assert.match(css,/-webkit-line-clamp:2/);
+assert.match(source,/gs55SizeBoardGrid\(grid,board,columns.length,compactMode\(\)\)/);
+console.log('PASS gs54 reliability and board layout contracts');

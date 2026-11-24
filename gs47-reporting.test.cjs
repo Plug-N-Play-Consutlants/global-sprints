@@ -90,12 +90,12 @@ const velocityHost=new Node('div'),burndownHost=new Node('div');
 Object.assign(ctx,{
  $:name=>name==='reportVelocity'?velocityHost:name==='reportBurndown'?burndownHost:ctx.dashboard,
  currentSprint:()=>observedSprint,workspaceSprints:()=>[first,...emptySprints,observedSprint],
- reportSnapshotTimestamp:v=>typeof v==='string'&&!Number.isNaN(Date.parse(v))?new Date(v).toISOString():'',
+ reportSnapshotTimestamp:v=>typeof v==='string'&&!Number.isNaN(Date.parse(v))?new Date(v).toISOString():'',reportDay:v=>Date.parse(v+'T12:00:00Z')/86400000,
  reportVelocityChart:(_host,rows)=>resultVelocity.push(...rows),
  reportBurndownProgress:()=>{},reportEmptyChart:()=>{},
  reportWork:()=>work,reportCoverage:()=>({assigned:6,missing:[]}),
  reportToday:()=> '2026-11-03',reportSafeDate:v=>/^2026-0[89]-\d{2}$/.test(v),reportObservationDay:at=>String(at).slice(0,10),
- document:{createElementNS(){throw Error('No SVG needed with one dated observation day');}},
+ document:{createElementNS(_ns,tag){return new Node(tag)}},
 });
 vm.runInContext(pick('function reportEstimate(w){','async function captureReportObservation('),ctx);
 vm.runInContext('renderVelocityBurndown()',ctx);

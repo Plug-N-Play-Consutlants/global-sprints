@@ -8,6 +8,7 @@ const packFns=r40.slice(r40.indexOf('async function gs40FetchPackage('),r40.inde
 class Node{
  constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.style={};this.className='';this.classList={add:()=>{},remove:()=>{}};this.textContent='';this.checked=false;this.disabled=false;this.open=false;}
  append(...args){this.children.push(...args)}
+ replaceChildren(...args){this.children=[...args]}
  setAttribute(k,v){this[k]=v}
  addEventListener(name,fn){this.listeners[name]=fn}
  remove(){this.removed=true}
@@ -23,7 +24,7 @@ records[100].relations.push(...[101,102,104].map(id=>({rel:'System.LinkTypes.Hie
 const labels=[],requests=[];
 const ctx={console,Math,Set,Map,Date,JSON,Number,String,Error,Promise,GS40Core:core,registry,
  projects:[{id:'p',name:'Alpha'}],workspaceProjectIds:()=>['p'],
- currentSprint:()=>sprint,guardSprint:async()=>true,bulkBusy:false,
+ currentSprint:()=>sprint,activeWorkspace:()=>registry.workspaces[0],guardSprint:async()=>true,bulkBusy:false,Option:function(text,value){return {text,value}},
  browserItems:[],browserSelection:new Set(),
  api:async(url)=>{const id=Number(url.match(/workitems\/(\d+)/)[1]);requests.push(id);return records[id];},
  normalizeItem:r=>({id:r.id,title:r.fields['System.Title'],type:r.fields['System.WorkItemType'],project:r.fields['System.TeamProject'],iterationPath:r.fields['System.IterationPath'],state:r.fields['System.State'],assignee:'Unassigned'}),
@@ -31,14 +32,15 @@ const ctx={console,Math,Set,Map,Date,JSON,Number,String,Error,Promise,GS40Core:c
  loadAssignedItems:async()=>{},renderBrowser:()=>{},renderBacklog:()=>{},renderSuggestions:()=>{},renderBoard:()=>{},updateBulkToolbar:()=>{},
  notify:(message,error)=>labels.push({message,error}),diagnostic:()=>{},document:{createElement:t=>new Node(t),body}
 };
-vm.createContext(ctx);vm.runInContext('const gs40PackageLimit=150;\n'+packFns+'\n'+runtime,ctx);
+vm.createContext(ctx);vm.runInContext(fs.readFileSync('src/gs53-order.js','utf8'),ctx);vm.runInContext('function gs53IsFeature(w){return GS53.feature(w)}',ctx);vm.runInContext('const gs40PackageLimit=150;\n'+packFns+'\n'+runtime,ctx);
 (async()=>{
  const open=vm.runInContext('gs41OpenPackagePreview',ctx);
  await open(100);
  const dialog=body.children.at(-1);assert(dialog?.open,'visible package preview is shown before saving');
  assert.deepEqual(sprint.itemIds,[],'opening preview cannot save membership');
  const tree=dialog.children.find(x=>x.className==='gs41-package-tree');assert(tree,'visible nested work package tree');
- const lines=tree.children.filter(x=>x.className==='gs41-package-entry');assert.equal(lines.length,4,'all discoverable linked children shown');
+ const descendants=node=>[...(node.children||[]).flatMap(child=>child&&typeof child==='object'?[child,...descendants(child)]:[])];
+ const lines=descendants(tree).filter(x=>x.className==='gs41-package-entry');assert.equal(lines.length,4,'all discoverable linked children shown');
  const checks=lines.map(x=>x.children[0]);
  assert.deepEqual(checks.map(x=>x.checked),[true,true,false,true],'same native iteration selected, different unchecked, cross-sprint membership allowed');
  assert.deepEqual(checks.map(x=>x.disabled),[false,false,false,false]);
@@ -55,7 +57,7 @@ vm.createContext(ctx);vm.runInContext('const gs40PackageLimit=150;\n'+packFns+'\
  console.log('PASS: visible hierarchy preview, cross-sprint choice, cross-iteration consent and atomic add');
  // An already-added parent can be reopened to add new child items.
  await open(100);const retry=body.children.at(-1),t2=retry.children.find(x=>x.className==='gs41-package-tree');
- assert.equal(t2.children[0].children[0].disabled,true,'already included parent cannot be added twice');
+ const included=descendants(t2).filter(x=>x.className==='gs41-package-entry');assert.equal(included[0].children[0].disabled,true,'already included parent cannot be added twice');
  assert.equal(retry.open,true);
  console.log('PASS: reopening an existing story still exposes its descendants');
  // Explicit package preview remains available, but staging a queue is single-click.

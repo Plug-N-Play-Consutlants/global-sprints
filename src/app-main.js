@@ -247,7 +247,7 @@ function renderWorkspaceConfiguration(){
  const select=$('workspaceProjects');if(!select)return;
  const w=activeWorkspace();select.replaceChildren();
  for(const p of projects.slice().sort((a,b)=>a.name.localeCompare(b.name))){const o=new Option(p.name,p.id);o.selected=!!w?.projectIds.includes(p.id);select.add(o);}
- $('workspaceConfigurationStatus').textContent=w?`Editing ${w.name}. Select one or more participating projects.`:'Select a workspace.';
+ gs53RenderFeatureSettings();$('workspaceConfigurationStatus').textContent=w?`Editing ${w.name}. Select one or more participating projects.`:'Select a workspace.';
 }
 async function saveWorkspaceProjects(){const w=activeWorkspace();if(!w)return;
  if(!(await guardProjects()))return;
@@ -304,7 +304,7 @@ function notify(message,error=false){
  if(error){const targetId=String(lastActionTarget?.id||'');
   const operation=/board|lane|card/i.test(targetId)?'transition':/refresh/i.test(targetId)?'refresh':/license|room/i.test(targetId)?'license':/queue|browse|package|sprint/i.test(targetId)?'membership':'update';
   const errorCode=/concurrent|revision|precondition|\b412\b/i.test(message)?'revision_conflict':/401|authenticat|session/i.test(message)?'auth_required':/403|permission/i.test(message)?'permission_denied':/member|assigned.*sprint/i.test(message)?'membership_conflict':'unknown';
-  diagnostic('ui.operation_failed',{operation,errorCode},'error');
+  diagnostic('ui.operation_failed',{operation,errorCode,stage:'unknown'},'error');
  }
  // System messages remain in the global notification area. Action-specific failures
  // are displayed at the initiating component, without a competing page banner.
@@ -360,8 +360,10 @@ async function api(path,options={}){
   let response=await request(token);
   // ADO access tokens can expire while an extension iframe remains mounted. Only
   // GETs are retried after SDK renewal; writes are never automatically replayed.
-  if(response.status===401&&readOnly){
-   const fresh=await sdk.getAccessToken();
+  if(readOnly&&((response.status===401||response.status===203)||
+      (response.ok&&response.status!==204&&!/\bjson\b|\+json\b/i.test(response.headers?.get('content-type')||'')))){
+   diagnostic('ado.auth.read_retry',{status:response.status,method,authRetry:true},'warn');
+   const fresh=await GS44Session.renewAccessToken(sdk);
    if(fresh){token=fresh;response=await request(token);}
   }
   if(!response.ok){diagnostic('ado.api_failure',{status:response.status,method,durationMs:Date.now()-started},'error');
@@ -420,9 +422,9 @@ async function identityApi(path,options={}){
  const {readOnly,...fetchOptions}=options;
  const request=accessToken=>fetch(identityApiBase()+path,{...fetchOptions,headers:{Authorization:`Bearer ${accessToken}`,Accept:'application/json',...fetchOptions.headers}});
  let response=await request(token);
- if(response.status===401&&(method==='GET'||readOnly)){
-  const renewed=await sdk.getAccessToken();
-  if(renewed&&renewed!==token){token=renewed;response=await request(token);}
+ if((response.status===401||response.status===203)&&(method==='GET'||readOnly)){
+  const renewed=await GS44Session.renewAccessToken(sdk);
+  if(renewed){token=renewed;response=await request(token);}
  }
  if(!response.ok){if(response.status===401||response.status===203)GS44Session.markAuthenticationFailure(response.status);throw serviceHttpError('Azure DevOps identity service',response.status);}
  const type=response.headers?.get('content-type')||'';
@@ -532,6 +534,106 @@ function gs50ScheduleRemoteContext(){
  gs50RemotePreferenceTimer=setTimeout(()=>void gs50SaveRemoteContext(),700);
 }
 
+function gs54IsTask(w){return /^(task|sub-task|subtask)$/i.test(String(w?.type||'').trim());}
+function gs54IsStory(w){return /^(user story|product backlog item|requirement)$/i.test(String(w?.type||'').trim());}
+function gs54AllowIndividualTasks(){return activeWorkspace()?.allowIndividualTaskCards===true;}
+function gs56BoardParents(){
+ const assigned=assignedSelection(),parents=new Map([...ancestorItems,...assigned].filter(gs54IsStory).map(w=>[Number(w.id),w]));
+ const members=new Set(assigned.map(w=>Number(w.id)));
+ const withChildren=new Map();for(const w of assigned){if(!gs54IsTask(w))continue;const parent=parents.get(Number(w.parentId));if(parent&&Number(parent.id)!==Number(w.id)){if(!withChildren.has(Number(parent.id)))withChildren.set(Number(parent.id),[]);withChildren.get(Number(parent.id)).push(w);}}
+ return {parents,members,withChildren};
+}
+function gs56BoardParent(w,group=gs56BoardParents()){return gs54IsTask(w)?group.parents.get(Number(w.parentId))||null:null;}
+function gs54NestedParent(w){return !gs54AllowIndividualTasks()&&gs56BoardParent(w)||null;}
+function gs56ProjectColor(name){let hash=2166136261;for(const char of String(name||'')){hash=Math.imul(hash^char.charCodeAt(0),16777619)>>>0;}return `hsl(${hash%360} 59% 39%)`;}
+function gs56PackageChildren(parent){return gs56BoardParents().withChildren.get(Number(parent.id))||[];}
+function gs56TaskChecked(id){return currentSprint()?.taskChecks?.[String(id)]===true;}
+async function gs56ToggleTaskCheck(id,checked){
+ const sprint=currentSprint();if(!sprint)return false;
+ const ok=await saveLanes(target=>{target.taskChecks||={};if(checked)target.taskChecks[String(id)]=true;else delete target.taskChecks[String(id)];},`Updated sprint checklist for #${id}; Azure DevOps state unchanged.`);
+ if(ok)renderBoard();return ok;
+}
+function gs56Ready(parent){const children=gs56PackageChildren(parent);return children.length>0&&children.every(k=>gs56TaskChecked(k.id)||nativeTerminal(k)||workflowColumn(k)==='Done'||workflowColumn(k)==='Closed');}
+// Safe, explicit, sequential ADO execution. Never retry uncertain writes, never silently overwrite failed members.
+let gs58PackageMoveActive=false;
+// A previous asynchronous report observation may own the single registry writer.
+// Drain that benign writer before beginning irreversible ADO state updates.
+async function gs58WaitForRegistryWriter(){
+ const deadline=Date.now()+6000;
+ while(((typeof busy!=='undefined'&&busy)||(typeof observationInFlight!=='undefined'&&observationInFlight))&&Date.now()<deadline)await new Promise(r=>setTimeout(r,45));
+ if((typeof busy!=='undefined'&&busy)||(typeof observationInFlight!=='undefined'&&observationInFlight))throw Error('Board package move blocked: a shared-registry save is still active. No Azure DevOps updates were made.');
+}
+async function gs56MovePackage(parent,column){
+ if(gs58PackageMoveActive){notify("A grouped Board move is already in progress. Finish it before moving another package.",true);return false;}
+ gs58PackageMoveActive=true;
+ try{
+ await gs58WaitForRegistryWriter();
+ const children=gs56PackageChildren(parent),members=[parent,...children];
+ const plans=[];try{
+  for(const member of members){
+   const state=column==='Closed'&&nativeTerminal(member)?member.state:await destinationState(member,column);
+   plans.push({member,state});
+  }
+ }catch(error){diagnostic('board.package.preflight_failed',{parentId:parent.id,count:members.length},'warn');notify(`Package #${parent.id} not moved: ${error.message}. No ADO work items updated.`,true);return false;}
+ const updated=[];
+ for(const {member,state} of plans){
+  if(state!==member.state&&!await updateWorkItemState(member,state)){
+   diagnostic('board.package.partial_failure',{parentId:parent.id,updated:updated.length,total:members.length,failedWorkItemId:member.id},'error');
+   notify(`Package #${parent.id} partially updated (${updated.length}/${members.length}). Updated: ${updated.join(', ')||'none'}. Refresh and reconcile before trying again; no writes were retried.`,true);return false;
+  }
+  updated.push(member.id);
+ }
+ // One shared-registry save for Board placement AND checklist. The destination
+ // lane is authoritative even if the project's native state belongs to ADO's
+ // Completed category (for example a custom state literally named "Done").
+ // ADO writes have already completed; never replay them on storage failure.
+ const completed=column==='Done'||column==='Closed';
+ const saved=await saveLanes(target=>{
+  target.doneDisplayIds||={};
+  if(column==='Done')target.doneDisplayIds[parent.id]=true;
+  else if(column==='Closed')target.doneDisplayIds[parent.id]=false;
+  else delete target.doneDisplayIds[parent.id];
+  if(completed){target.taskChecks||={};for(const kid of children)target.taskChecks[String(kid.id)]=true;}
+ },`Moved Story #${parent.id} to ${column}${completed?` and checked ${children.length} Tasks`:''}.`);
+ if(!saved){
+  diagnostic('board.package.placement_failed',{parentId:parent.id,updated:updated.length,column,reason:(typeof gs58LastSaveFailure!=='undefined'&&gs58LastSaveFailure)||'unknown'},'error');
+  notify(`All ${members.length} native ADO items updated, but Board placement and checklist could not be saved for #${parent.id}. Refresh and reconcile; do not repeat the ADO move blindly.`,true);
+  return false;
+ }
+ diagnostic('board.package.moved',{parentId:parent.id,updated:updated.length,column});return true;
+ }finally{gs58PackageMoveActive=false;if(typeof autoReportObservation==='function'&&typeof reportWork==='function')void autoReportObservation(currentSprint(),reportWork());}
+}
+function gs53FeatureTypes(){return activeWorkspace()?.featureCardTypes||[];}
+function gs53IsFeature(w){return GS53.feature(w,gs53FeatureTypes());}
+function gs53CanBoardCard(w){return !w.contextOnly&&(!isPlanningContextType(w)||gs53IsFeature(w));}
+function gs53LaneKey(lane,column){return JSON.stringify([String(lane),String(column)]);}
+function gs53CardIds(lane,column){return currentSprint()?.cardOrder?.[gs53LaneKey(lane,column)]||[];}
+function gs53SortedCards(cards,lane,column){return GS53.sortLane(cards,$('boardSort')?.value||'id',gs53CardIds(lane,column));}
+async function gs53SavePosition(itemId,lane,column,anchorId,before){
+ const sprint=currentSprint();if(!sprint)return false;
+ const key=gs53LaneKey(lane,column),existing=gs53CardIds(lane,column);
+ const visible=[...assignedSelection(),...ancestorItems.filter(w=>gs54IsStory(w)&&gs56PackageChildren(w).length)].filter(w=>!isRemoved(w)&&laneFor(w.id)===lane&&boardColumn(w)===column&&(gs53CanBoardCard(w)||gs56PackageChildren(w).length)&&!gs54NestedParent(w));
+ const ordered=GS53.sortLane(visible,$('boardSort')?.value||'id',existing).map(w=>Number(w.id));
+ const ids=GS53.place(ordered,itemId,anchorId,before);
+ // Do not touch ADO ranking, iteration, relations or workflow state.
+ try{await refreshSharedRegistryForExecution();}catch(e){notify('Cannot save card order: '+e.message,true);return false;}
+ const ok=await persist(r=>{const target=r.sprints.find(s=>s.id===sprint.id&&s.workspaceId===activeWorkspaceId);if(!target)throw Error('Sprint changed.');target.cardOrder||={};target.cardOrder[key]=ids;},false);
+ if(ok){$('boardSort').value='manual';rememberContext();diagnostic('board.card_order_saved',{sprintId:sprint.id,workItemId:itemId,lane,column});renderBoard();}
+ return ok;
+}
+function gs53RenderFeatureSettings(){
+ const w=activeWorkspace(),checkbox=$('gs53AllowFeatures'),types=$('gs53FeatureTypes');if(!checkbox||!types)return;
+ checkbox.checked=w?.allowFeatureCards===true;if($('gs54AllowIndividualTasks'))$('gs54AllowIndividualTasks').checked=w?.allowIndividualTaskCards===true;types.value=(w?.featureCardTypes||[]).join(', ');
+ $('gs53FeatureSettingsStatus').textContent=w?'Feature card inclusion is disabled by default; existing Board memberships will not be removed.':'Select a workspace first.';
+}
+async function gs53SaveFeatureSettings(){
+ const w=activeWorkspace();if(!w)return notify('Select a workspace first.',true);
+ if(!(await guardProjects()))return;
+ const allow=$('gs53AllowFeatures').checked;
+ const types=[...new Set($('gs53FeatureTypes').value.split(',').map(x=>x.trim()).filter(Boolean))].filter(x=>x.toLowerCase()!=='feature');
+ const ok=await persist(r=>{const target=r.workspaces.find(x=>x.id===w.id);if(!target)throw Error('Workspace changed.');target.allowFeatureCards=allow;target.featureCardTypes=types;target.allowIndividualTaskCards=$('gs54AllowIndividualTasks')?.checked===true;},false);
+ if(ok){gs53RenderFeatureSettings();renderBoard();notify('Board card policy saved. Sprint membership and Azure DevOps records are unchanged.');}
+}
 const browserSelection=new Set();const gs52QueueDetails=new Map();let bulkBusy=false;
 function gs52QueueWork(item){
  if(!item||!currentSprint())return false;
@@ -544,12 +646,12 @@ function gs52RefreshQueue(){renderBacklog();renderBrowser();renderSuggestions();
 
 function readContext(){try{return JSON.parse(localStorage.getItem(contextKey)||'{}');}catch{return {};}}
 function rememberContext(){if(!contextKey||contextHydrating)return;try{localStorage.setItem(contextKey,JSON.stringify({
- workspace:activeWorkspaceId,workspaceSprints:{...(readContext().workspaceSprints||{}),[activeWorkspaceId]:$('sprintPicker').value},sprint:$('sprintPicker').value,boardMode:$('boardMode').value,boardDensity:$('boardDensity').value,
+ workspace:activeWorkspaceId,workspaceSprints:{...(readContext().workspaceSprints||{}),[activeWorkspaceId]:$('sprintPicker').value},sprint:$('sprintPicker').value,boardMode:$('boardMode').value,boardDensity:$('boardDensity').value,boardSort:$('boardSort').value,
  activeTab:requestedTab,project:$('project').value,browseProject:$('browseProject').value,browseMode:$('browseMode').value,updatedAt:Date.now()
 }));gs50ScheduleRemoteContext();}catch(e){console.warn('Unable to save local view preferences',e);}}
 function restoreContext(){
  const saved=readContext();
- for(const [id,key] of [['boardMode','boardMode'],['boardDensity','boardDensity'],['project','project'],['browseProject','browseProject'],['browseMode','browseMode']]){
+ for(const [id,key] of [['boardMode','boardMode'],['boardDensity','boardDensity'],['boardSort','boardSort'],['project','project'],['browseProject','browseProject'],['browseMode','browseMode']]){
   if(saved[key]&&[...$(id).options].some(o=>o.value===saved[key]))$(id).value=saved[key];
  }
  return activeWorkspace()?.planningRequired?'':workspaceSprints().some(s=>s.id===(saved.workspaceSprints?.[activeWorkspaceId]||saved.sprint))?(saved.workspaceSprints?.[activeWorkspaceId]||saved.sprint):'';
@@ -668,7 +770,23 @@ async function bulkAssign(add,onlyIds=null){
  if(!(await guardSprint()))return;
  const ids=onlyIds||[...browserSelection];bulkBusy=true;updateBulkToolbar();
  try{
-  const changed=ids.filter(id=>add?!sprint.itemIds.includes(id):sprint.itemIds.includes(id));
+  const catalog=new Map([...items,...browserItems,...nearbyResults,...assignedItems,...gs52QueueDetails.values()].map(w=>[Number(w.id),w]));
+  const proposed=[];let noChildren=0,skippedNativeIterations=0;
+  for(const id of ids){const item=catalog.get(Number(id));if(add&&gs53IsFeature(item)){
+    const pack=await gs40FetchPackage(Number(id));
+    const root=pack.items[0];
+    const eligible=pack.items.filter(w=>{
+     if(gs53IsFeature(w)||/^epic$/i.test(w.type||'')||!isAvailableForPlanning(w))return false;
+     // Preserve Preview Package's explicit consent for a different native iteration.
+     if(root.iterationPath&&w.iterationPath&&root.iterationPath!==w.iterationPath){skippedNativeIterations++;return false;}
+     return true;
+    });
+    if(!eligible.length)noChildren++;
+    proposed.push(...eligible.map(w=>Number(w.id)));for(const w of pack.items)catalog.set(Number(w.id),w);
+   }else if(!add||!gs53IsFeature(item))proposed.push(Number(id));
+  }
+  const changed=[...new Set(proposed)].filter(id=>add?!sprint.itemIds.some(x=>Number(x)===id):sprint.itemIds.some(x=>Number(x)===id));
+  if(noChildren&&!changed.length){notify('Feature has no eligible descendant items for automatic import. Use Preview Package to review excluded states or native iterations.',true);return;}
   if(!changed.length){if(add){for(const id of ids)gs52UnqueueWork(id);gs52RefreshQueue();}notify('All selected items already have the requested sprint membership.');return;}
   const selected=new Set(changed);
   const ok=await persist(r=>{
@@ -676,7 +794,7 @@ async function bulkAssign(add,onlyIds=null){
    if(!target)throw Error('Selected sprint is no longer available.');
    target.itemIds=add?[...new Set([...target.itemIds,...changed])]:target.itemIds.filter(id=>!selected.has(id));
   });
-  if(ok){for(const id of ids)gs52UnqueueWork(id);await loadAssignedItems();renderBacklog();renderSuggestions();renderBoard();notify(`${changed.length} work item(s) ${add?'added to':'removed from'} the sprint.`);}
+  if(ok){for(const id of ids)gs52UnqueueWork(id);await loadAssignedItems();renderBacklog();renderSuggestions();renderBoard();notify(`${changed.length} work item(s) ${add?'added to':'removed from'} the sprint.${add&&skippedNativeIterations?' '+skippedNativeIterations+' descendant(s) in other native ADO iterations were not automatically added; use Preview Package to include them explicitly.':''}`);}
  }catch(e){notify('Unable to update selected work items: '+e.message,true);}
  finally{bulkBusy=false;renderBrowser();}
 }
@@ -711,7 +829,15 @@ async function init(){const gs51StartupAt=performance.now();try{
   void m365RestoreSession();
   token=await sdk.getAccessToken();if(!token)throw Error('Azure DevOps did not provide an access token.');roomRestoreVerified();renderRoomStatus();void checkRoom('entitlement');
   const service=await sdk.getService('ms.vss-features.extension-data-service');storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
-  try{registry=await storage.getDocument(COLLECTION,ROOT);}catch(e){if(e.status!==404 && !/404|not found/i.test(String(e.message)))throw e;registry={id:ROOT,sprints:[]};}
+  try{registry=await storage.getDocument(COLLECTION,ROOT);}catch(e){
+   if(e.status===401||e.status===203||/TF400813|not authorized|unauthorized/i.test(String(e.message||''))){
+    diagnostic('startup.storage_auth_retry',{status:Number(e.status)||0,authRetry:true},'warn');
+    const fresh=await GS44Session.renewAccessToken(sdk);if(!fresh)throw e;
+    token=fresh;storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
+    registry=await storage.getDocument(COLLECTION,ROOT);
+   }else if(e.status===404||/404|not found/i.test(String(e.message)))registry={id:ROOT,sprints:[]};
+   else throw e;
+  }
   // These independent reads previously serialized startup. Keep migration after project discovery.
   contextKey='pnpc-gs-ui:'+encodeURIComponent(organizationApiBase())+':'+encodeURIComponent(sdk.getUser?.()?.id||'anonymous');
   gs50RemotePreferenceId='user-'+String(sdk.getUser?.()?.id||'anonymous').replace(/[^a-z0-9-]/gi,'-');
@@ -784,7 +910,7 @@ async function saveProjectPreferences(){
 function renderSprintPicker(preferred){const p=$('sprintPicker');const selected=preferred||p.value;p.replaceChildren(new Option('Select a sprint',''));workspaceSprints().forEach(s=>p.add(new Option(s.name,s.id)));p.value=workspaceSprints().some(s=>s.id===selected)?selected:'';activeSprintId=p.value;renderSprintFields();if($('planScope'))syncPlanScope();rememberContext();}
 function renderSprintFields(){const s=registry.sprints.find(x=>x.id===$('sprintPicker').value);$('sprintName').value=s?.name||'';$('start').value=s?.start||'';$('end').value=s?.end||'';$('goal').value=s?.goal||'';$('status').value=s?.status||'Planning';savedSprintForm=sprintForm();updateDirty();renderGuidance();renderBacklog();renderBrowser();renderBoard();renderHistory();renderCeremonies();renderWorkspaceSchedules();renderSprintHealth();renderPmAssistance();renderDeletionAudit();renderBoardDrafts();gs50RenderLifecycle();}
 async function persist(change,render=true,announce=true,localFeedback=null){
- if(busy){if(localFeedback)localFeedback('An operation is already in progress. Please wait.',true);else notify('An operation is already in progress. Please wait.',true);return false;}
+ if(busy){gs58LastSaveFailure='another save in progress';if(localFeedback)localFeedback('An operation is already in progress. Please wait.',true);else notify('An operation is already in progress. Please wait.',true);return false;}
  busy=true;if(localFeedback)localFeedback('Saving changes…');else notify('Saving changes…');
  try{
   // Reject stale edits rather than silently replacing another user's registry changes.
@@ -810,7 +936,7 @@ async function persist(change,render=true,announce=true,localFeedback=null){
   const saved=await storage.setDocument(COLLECTION,next);registry=saved;
  if(render)renderSprintPicker($('sprintPicker').value);
  if(announce)notify('Changes saved successfully.');return true;
- }catch(e){const message='Save failed: '+e.message+' Reload before retrying if another user changed this record.';if(localFeedback){diagnostic('ui.operation_failed',{message},'error');localFeedback(message,true);}else notify(message,true);return false;}
+ }catch(e){gs58LastSaveFailure=String(e?.message||e).slice(0,180);const message='Save failed: '+e.message+' Reload before retrying if another user changed this record.';if(localFeedback){diagnostic('ui.operation_failed',{message},'error');localFeedback(message,true);}else notify(message,true);return false;}
  finally{busy=false;if(typeof GS44Session!=='undefined')GS44Session.resumeDeferred();}
 }
 async function newSprint(){openNewSprintDialog();}
@@ -935,10 +1061,10 @@ async function refreshSharedRegistryForExecution(){
  catch(error){
   // Only refresh the extension-data manager for an explicit authorization failure.
   // Do not broaden scopes or retry a real access denial indefinitely.
-  const authFailure=error?.status===401||error?.status===403||/TF400813|not authorized|unauthorized/i.test(String(error?.message||''));
+  const authFailure=error?.status===401||error?.status===403||error?.status===203||/TF400813|not authorized|unauthorized/i.test(String(error?.message||''));
   if(!authFailure)throw error;
   diagnostic('sprint.switch_auth_retry',{status:error?.status||0},'warn');
-  const refreshed=await sdk.getAccessToken();
+  const refreshed=await GS44Session.renewAccessToken(sdk);
   if(!refreshed)throw error;
   token=refreshed;
   const service=await sdk.getService('ms.vss-features.extension-data-service');
@@ -1024,7 +1150,7 @@ async function lookupNearbyIds(value){
  const n=Number(match[1]),sequence=++searchSequence;
  const ids=[];for(let id=Math.max(1,n-5);id<=n+12;id++)ids.push(id);
  try{
-  const response=await api(`/_apis/wit/workitems?ids=${ids.join(',')}&fields=System.Id,System.Title,System.TeamProject,System.State,System.AssignedTo,System.WorkItemType&errorPolicy=Omit&api-version=7.1`);
+  const response=await api(`/_apis/wit/workitems?ids=${ids.join(',')}&fields=System.Id,System.Title,System.TeamProject,System.State,System.AssignedTo,System.WorkItemType,System.CreatedDate&errorPolicy=Omit&api-version=7.1`);
   if(sequence!==searchSequence)return;
   const allowed=new Set(projects.filter(p=>projectVisibility.includes(p.id)).map(p=>p.name));
   nearbyResults=(response.value||[]).filter(x=>allowed.has(x.fields['System.TeamProject'])).map(x=>({id:x.id,rev:x.rev,project:x.fields['System.TeamProject'],title:x.fields['System.Title']||'',state:x.fields['System.State']||'',type:x.fields['System.WorkItemType']||'',assignee:x.fields['System.AssignedTo']?.displayName||'Unassigned',assigneeId:x.fields['System.AssignedTo']?.id||'',assigneeEmail:x.fields['System.AssignedTo']?.uniqueName||'',url:x._links?.html?.href||''}));
@@ -1066,7 +1192,9 @@ function renderBacklog(){
  if(!body.children.length){const tr=document.createElement('tr');tr.innerHTML='<td colspan="5">No matching loaded work items.</td>';body.append(tr);}
  updateBulkToolbar();
 }
-async function toggleItem(id){let s;try{s=requireSprint();}catch(e){return notify(e.message,true);}if(!(await guardSprint()))return;const wasIncluded=s.itemIds.includes(id);const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===s.id);t.itemIds=t.itemIds.includes(id)?t.itemIds.filter(x=>x!==id):[...t.itemIds,id];});if(ok){await loadAssignedItems();renderBrowser();renderBacklog();renderSuggestions();if(!wasIncluded&&/^#?\d+$/.test($('search').value.trim()))void lookupNearbyIds(String(id));notify(`Work item #${id} ${wasIncluded?'removed from':'added to'} the sprint.`);}}
+async function toggleItem(id){let s;try{s=requireSprint();}catch(e){return notify(e.message,true);}if(!(await guardSprint()))return;const wasIncluded=s.itemIds.includes(id);
+ if(!wasIncluded){const item=[...items,...browserItems,...nearbyResults,...assignedItems].find(w=>Number(w.id)===Number(id));if(gs53IsFeature(item))return gs41OpenPackagePreview(id);}
+ const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===s.id);t.itemIds=t.itemIds.includes(id)?t.itemIds.filter(x=>x!==id):[...t.itemIds,id];});if(ok){await loadAssignedItems();renderBrowser();renderBacklog();renderSuggestions();if(!wasIncluded&&/^#?\d+$/.test($('search').value.trim()))void lookupNearbyIds(String(id));notify(`Work item #${id} ${wasIncluded?'removed from':'added to'} the sprint.`);}}
 async function loadAssignedItems(){
  const seq=++assignedLoadSequence;
  const s=registry?.sprints.find(x=>x.id===$('sprintPicker').value);
@@ -1136,7 +1264,7 @@ async function enrichHierarchy(found,sequence){
  ancestorItems=contextual;
 }
 
-function normalizeItem(x){const f=x.fields||{};return {id:x.id,rev:x.rev,project:f['System.TeamProject'],title:f['System.Title']||'',state:f['System.State']||'',type:f['System.WorkItemType']||'',assignee:f['System.AssignedTo']?.displayName||'Unassigned',assigneeIdentity:f['System.AssignedTo']?.uniqueName||'',assigneeId:f['System.AssignedTo']?.id||'',assigneeEmail:f['System.AssignedTo']?.uniqueName||'',priority:f['Microsoft.VSTS.Common.Priority']??null,effort:f['Microsoft.VSTS.Scheduling.StoryPoints']??f['Microsoft.VSTS.Scheduling.Effort']??null,storyPoints:f['Microsoft.VSTS.Scheduling.StoryPoints']??null,effortField:f['Microsoft.VSTS.Scheduling.StoryPoints']!==undefined?'Microsoft.VSTS.Scheduling.StoryPoints':f['Microsoft.VSTS.Scheduling.Effort']!==undefined?'Microsoft.VSTS.Scheduling.Effort':null,startDate:String(f['Microsoft.VSTS.Scheduling.StartDate']||'').slice(0,10),targetDate:String(f['Microsoft.VSTS.Scheduling.TargetDate']||'').slice(0,10),dueDate:String(f['Microsoft.VSTS.Scheduling.DueDate']||'').slice(0,10),description:f['System.Description']||'',acceptanceCriteria:f['Microsoft.VSTS.Common.AcceptanceCriteria']??null,changedDate:f['System.ChangedDate']||'',iterationPath:f['System.IterationPath']||'',remainingWork:f['Microsoft.VSTS.Scheduling.RemainingWork']??null,originalEstimate:f['Microsoft.VSTS.Scheduling.OriginalEstimate']??null,completedWork:f['Microsoft.VSTS.Scheduling.CompletedWork']??null,url:x._links?.html?.href||''};}
+function normalizeItem(x){const f=x.fields||{};return {id:x.id,rev:x.rev,project:f['System.TeamProject'],title:f['System.Title']||'',state:f['System.State']||'',type:f['System.WorkItemType']||'',assignee:f['System.AssignedTo']?.displayName||'Unassigned',assigneeIdentity:f['System.AssignedTo']?.uniqueName||'',assigneeId:f['System.AssignedTo']?.id||'',assigneeEmail:f['System.AssignedTo']?.uniqueName||'',priority:f['Microsoft.VSTS.Common.Priority']??null,effort:f['Microsoft.VSTS.Scheduling.StoryPoints']??f['Microsoft.VSTS.Scheduling.Effort']??null,storyPoints:f['Microsoft.VSTS.Scheduling.StoryPoints']??null,effortField:f['Microsoft.VSTS.Scheduling.StoryPoints']!==undefined?'Microsoft.VSTS.Scheduling.StoryPoints':f['Microsoft.VSTS.Scheduling.Effort']!==undefined?'Microsoft.VSTS.Scheduling.Effort':null,startDate:String(f['Microsoft.VSTS.Scheduling.StartDate']||'').slice(0,10),targetDate:String(f['Microsoft.VSTS.Scheduling.TargetDate']||'').slice(0,10),dueDate:String(f['Microsoft.VSTS.Scheduling.DueDate']||'').slice(0,10),description:f['System.Description']||'',acceptanceCriteria:f['Microsoft.VSTS.Common.AcceptanceCriteria']??null,changedDate:f['System.ChangedDate']||'',createdDate:f['System.CreatedDate']||'',iterationPath:f['System.IterationPath']||'',remainingWork:f['Microsoft.VSTS.Scheduling.RemainingWork']??null,originalEstimate:f['Microsoft.VSTS.Scheduling.OriginalEstimate']??null,completedWork:f['Microsoft.VSTS.Scheduling.CompletedWork']??null,url:x._links?.html?.href||''};}
 function currentSprint(){return registry?.sprints.find(x=>x.id===$('sprintPicker').value);}
 // Planning drafts are workspace-owned snapshots of Global Sprints coordination only.
 // They never write work item states or iteration paths back to Azure DevOps.
@@ -1213,12 +1341,12 @@ const LANE_PRESETS={'Backlog / Planned':'To Do','Ready to Start':'To Do','Active
 const LANE_CATEGORIES=['To Do','In Progress','Done','Closed'];
 let diagnosticEvents=[];const DIAG_KEY='pnpc-global-sprints-diagnostics-v2';
 const DIAG_LIMIT=600;
-const DIAG_VERSION='1.0.52';
+const DIAG_VERSION='1.0.63';
 let diagnosticSessionId='';
 // Production diagnostic payloads are deliberately numeric/boolean or finite enums.
 // Free-form strings (including messages and exception text) must never be exported.
-const DIAGNOSTIC_SAFE_FIELDS=new Set(['status','method','durationMs','assigned','unavailable','loaded','missing','count','checkCount','failed','warnings','version','projectCount','itemCount','snapshotCount','success','connected','enabled','state','errorCode','operation','attempt','retryable','conflict','recordCount','itemId','otherSprintCount','currentRevision','expectedRevision','readOnly','changed','deferred']);
-const DIAGNOSTIC_ENUMS={method:new Set(['GET','POST','PUT','PATCH','DELETE']),state:new Set(['connected','disconnected','pending','active','inactive','expired','unknown']),errorCode:new Set(['storage_unavailable','registry_conflict','graph_failed','graph_uncertain','validation_failed','revision_conflict','auth_required','permission_denied','licensing_transport_denied','refresh_failed','membership_conflict','unknown']),operation:new Set(['load','save','create','update','cancel','reconcile','delete','render','restore','refresh','transition','license','membership','comment'])};
+const DIAGNOSTIC_SAFE_FIELDS=new Set(['status','method','durationMs','assigned','unavailable','loaded','missing','count','checkCount','failed','warnings','version','projectCount','itemCount','snapshotCount','success','connected','enabled','state','errorCode','operation','attempt','retryable','conflict','recordCount','itemId','otherSprintCount','currentRevision','expectedRevision','readOnly','changed','deferred','stage','authRetry']);
+const DIAGNOSTIC_ENUMS={method:new Set(['GET','POST','PUT','PATCH','DELETE']),state:new Set(['connected','disconnected','pending','active','inactive','expired','unknown']),errorCode:new Set(['storage_unavailable','registry_conflict','graph_failed','graph_uncertain','validation_failed','revision_conflict','auth_required','permission_denied','licensing_transport_denied','refresh_failed','membership_conflict','unknown']),stage:new Set(['ado_write','board_persistence','render','reporting','unknown']),operation:new Set(['load','save','create','update','cancel','reconcile','delete','render','restore','refresh','transition','license','membership','comment'])};
 function safeDiagnosticDetails(details){
  const out={};
  for(const [key,value] of Object.entries(details||{})){
@@ -1442,13 +1570,15 @@ async function setSprintBlocked(id,blocked){
  return ok;
 }
 // Persist lane edits through the existing organization-scoped storage mechanism.
+let gs58LastSaveFailure="";
 async function saveLanes(change,message){
+ gs58LastSaveFailure="";
  const id=currentSprint()?.id;
  if(!id){notify('Select a sprint before changing lanes.',true);return false;}
  // Refresh only the shared registry, not the board's current selection or scroll position.
  // This prevents a colleague's unrelated save from blocking a normal execution move.
  try{await refreshSharedRegistryForExecution();}
- catch(e){notify('Cannot update shared swimlane: '+e.message,true);return false;}
+ catch(e){gs58LastSaveFailure='registry refresh: '+String(e.message||e).slice(0,180);diagnostic('board.registry_write_failure',{stage:'refresh',reason:gs58LastSaveFailure},'error');notify('Cannot update shared swimlane: '+e.message,true);return false;}
  if(!registry.sprints.some(s=>s.id===id&&s.workspaceId===activeWorkspaceId)){
   notify('This sprint is no longer available in the selected workspace.',true);return false;
  }
@@ -1460,6 +1590,7 @@ async function saveLanes(change,message){
   sprint.itemLanes ||= {};
   change(sprint);
  },false);
+ if(!ok){gs58LastSaveFailure=gs58LastSaveFailure||'shared registry rejected save';diagnostic('board.registry_write_failure',{stage:'persist',reason:gs58LastSaveFailure},'error');}
  if(ok){notify(message||'Swimlanes saved.');renderBoard();}
  return ok;
 }
@@ -1654,7 +1785,12 @@ async function updateWorkItemState(w,next){
    body:JSON.stringify([{op:'test',path:'/rev',value:w.rev},{op:'add',path:'/fields/System.State',value:next}])
   });
   for(const item of [w,...assignedItems,...items])if(item.id===w.id){item.state=result.fields['System.State'];item.rev=result.rev;}
-  diagnostic('ado.state_update.success',{workItemId:w.id,revisionBefore,revisionAfter:result.rev,toState:result.fields['System.State'],revisionAdvanced:Number(result.rev)>Number(revisionBefore)});renderBoard();renderSprintHealth();renderTimeline();void autoReportObservation(currentSprint(),reportWork());notify(`Updated #${w.id} to ${result.fields['System.State']} in Azure DevOps.`);
+  diagnostic('ado.state_update.success',{workItemId:w.id,revisionBefore,revisionAfter:result.rev,toState:result.fields['System.State'],revisionAdvanced:Number(result.rev)>Number(revisionBefore)});
+  // ADO has committed. A later UI/reporting exception MUST NOT be reported as a rejected native write.
+  for(const [stage,refresh] of [['render',()=>{renderBoard();renderSprintHealth();renderTimeline();}],['reporting',()=>{if(!gs58PackageMoveActive)void autoReportObservation(currentSprint(),reportWork()).catch(error=>diagnostic('board.post_write_reporting_failed',{stage:'reporting',errorCode:'unknown'},'warn'));}]]){
+   try{refresh();}catch(error){diagnostic('board.post_write_refresh_failed',{stage,errorCode:'unknown'},'warn');}
+  }
+  notify(`Updated #${w.id} to ${result.fields['System.State']} in Azure DevOps.`);
   return true;
  }catch(e){diagnostic('ado.state_update.failure',{workItemId:w.id,reason:String(e.message||e)},'error');notify(`State update rejected for #${w.id}: ${e.message}`,true);return false;}
 }
@@ -1674,10 +1810,14 @@ function stateCandidates(w,column,states){
   const idx=rank.indexOf(String(name).toLowerCase());return idx<0?100:idx;
  };
  const entries=states.map((name,index)=>({name,category:info(name).category,display:workflowCategory(w,name),index}));
+ // Separate Done (ready for review) from Closed (accepted/terminal). If a
+ // native Resolved/Done stage exists, a rejected transition must not silently
+ // fall through to Closed merely because that state is also valid in ADO.
+ const hasDoneStage=entries.some(e=>e.category==='Done'||e.display==='Done');
  const proposed=entries.filter(e=>e.category!=='Removed'&&(
   column==='To Do'?e.display==='To Do':
   column==='In Progress'?e.display==='In Progress':
-  column==='Done'?(e.category==='Done'||e.display==='Done'||e.category==='Closed'||(!e.category&&['complete','completed','closed','accepted','finished'].includes(e.name.toLowerCase()))):
+  column==='Done'? (hasDoneStage?(e.category==='Done'||e.display==='Done'):(e.category==='Closed'||(!e.category&&['complete','completed','closed','accepted','finished'].includes(e.name.toLowerCase())))):
   column==='Closed'?(e.category==='Closed'||nativeTerminal(w,e.name)):false
  ));
  if(column==='Done'&&!proposed.length){
@@ -1769,7 +1909,7 @@ function assignmentPatchValue(text,selected){
  if(/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value))return value;
  throw Error('Choose a person from the suggestions, enter their full email address, or clear the field to unassign.');
 }
-const isPlanningContextType=w=>/^(epic|feature)$/i.test((w.type||'').trim());
+const isPlanningContextType=w=>/^(epic|feature)$/i.test((w.type||'').trim())||gs53IsFeature(w);
 // Board detail stays in the extension. Only the explicit external link leaves this view.
 async function openBoardItemDetail(w){
  let dialog=document.getElementById('gs-board-item-dialog');
@@ -1932,17 +2072,21 @@ async function openBoardItemDetail(w){
 }
 
 function workItemCard(w){
- const card=document.createElement('div');card.className='ticket hybrid-ticket'+(w.contextOnly||isPlanningContextType(w)?' context-item':'');
- const heading=document.createElement('div');heading.className='hybrid-title';const detailsButton=document.createElement('button');detailsButton.type='button';detailsButton.className='gs-board-detail-trigger';detailsButton.textContent=`#${w.id} · ${w.title}`;detailsButton.setAttribute('aria-label',`View work item #${w.id} details`);detailsButton.onclick=()=>openBoardItemDetail(w);heading.append(detailsButton);
- const meta=document.createElement('small');meta.textContent=`${w.project} · ${w.type||'Work item'} · ${w.assignee}`;
+ const card=document.createElement('div');card.dataset.workId=String(w.id);card.className='ticket hybrid-ticket'+(w.contextOnly||(isPlanningContextType(w)&&!gs53IsFeature(w))?' context-item':'');if(w.project){card.classList.add('gs56-project-card');card.style.setProperty('--gs56-project-color',gs56ProjectColor(w.project));}
+ const heading=document.createElement('div');heading.className='hybrid-title';const detailsButton=document.createElement('button');detailsButton.type='button';detailsButton.className='gs-board-detail-trigger';detailsButton.textContent=`#${w.id} · ${w.title}`;detailsButton.setAttribute('aria-label',`View work item #${w.id} details`);detailsButton.title=`#${w.id} · ${w.title}`;detailsButton.onclick=()=>openBoardItemDetail(w);heading.append(detailsButton);
+ const meta=document.createElement('div');meta.className='gs54-card-meta';
+ const project=document.createElement('strong');project.className='gs54-project';project.textContent=w.project||'Unknown project';
+ const type=document.createElement('strong');type.className='gs54-type';type.textContent=w.type||'Work item';
+ const assignee=document.createElement('strong');assignee.className='gs54-assignee';assignee.textContent=w.assignee||'Unassigned';
+ meta.append(project,type,assignee);
  const status=document.createElement('small');status.textContent=`ADO state: ${w.state||'Unknown'}`;
  card.append(heading,meta,status);if(isSprintBlocked(w.id))card.classList.add('sprint-blocked');if(compactMode())card.classList.add('compact-card');
- if(!w.contextOnly&&!isPlanningContextType(w)&&$('boardMode').value==='kanban'){
+ if((gs53CanBoardCard(w)||gs56PackageChildren(w).length>0)&&$('boardMode').value==='kanban'){
   card.draggable=true;card.classList.add('draggable-card');
   card.addEventListener('dragstart',event=>{event.dataTransfer.setData('text/plain',String(w.id));event.dataTransfer.effectAllowed='move';});
  }
 
- if(w.contextOnly||isPlanningContextType(w)){const hint=document.createElement('small');hint.textContent=w.contextOnly?'Parent context · not assigned to this sprint':'Planning context · excluded from execution Kanban';card.append(hint);return card;}
+ if(!gs53CanBoardCard(w)&&!(gs54IsStory(w)&&gs56PackageChildren(w).length)){const hint=document.createElement('small');hint.textContent=w.contextOnly?'Parent context · not assigned to this sprint':'Planning context · excluded from execution Kanban';card.append(hint);return card;}
  const laneInfo=document.createElement('small');laneInfo.textContent=`Swimlane: ${laneFor(w.id)}${laneConfig(laneFor(w.id))?.override?' (custom mapping)':''}${boardColumn(w)==='Done'&&workflowColumn(w)!=='Done'?' · ADO: '+w.state+'; held in Done for review':''}`;card.append(laneInfo);const controls=document.createElement('div');controls.className='card-controls';
  const lane=document.createElement('select');lane.setAttribute('aria-label',`Swimlane for #${w.id}`);
  for(const name of laneNames())lane.add(new Option(name,name));lane.value=laneFor(w.id);
@@ -1951,7 +2095,7 @@ function workItemCard(w){
  state.add(new Option(w.state||'Unknown',w.state||''));
  state.onfocus=async()=>{try{const choices=await getStates(w);const previous=state.value;state.replaceChildren();for(const name of choices)state.add(new Option(name,name));state.value=previous;}catch(e){notify(`Could not load states for #${w.id}: ${e.message}`,true);}};
  state.onchange=async()=>{const next=state.value;state.disabled=true;await changeState(w,next);state.disabled=false;};
- const remove=document.createElement('button');remove.type='button';remove.className='secondary sprint-remove';remove.textContent='−';remove.title='Remove from sprint';remove.setAttribute('aria-label',`Remove work item #${w.id} from sprint`);remove.onclick=()=>toggleItem(w.id);
+ const remove=document.createElement('button');remove.type='button';remove.className='secondary sprint-remove';remove.textContent='−';remove.title='Remove from sprint';remove.setAttribute('aria-label',`Remove work item #${w.id} from sprint`);remove.onclick=()=>toggleItem(w.id);if(w.contextOnly){remove.disabled=true;remove.title='Parent is shown for context; add it explicitly in Sprint Backlog to commit it.';remove.setAttribute('aria-label',`Parent #${w.id} is context only`);}
  const blockerLabel=document.createElement('label');blockerLabel.className='sprint-blocker-toggle';
  const blocker=document.createElement('input');blocker.type='checkbox';blocker.checked=isSprintBlocked(w.id);blocker.setAttribute('aria-label',`Blocked: work item #${w.id}`);
  blocker.onchange=async()=>{const desired=blocker.checked;blocker.disabled=true;const ok=await setSprintBlocked(w.id,desired);if(!ok){blocker.checked=!desired;blocker.disabled=false;}};
@@ -1960,6 +2104,16 @@ function workItemCard(w){
  const laneLabel=document.createElement('label');laneLabel.textContent='Swimlane';laneLabel.append(lane);
  const stateLabel=document.createElement('label');stateLabel.textContent='ADO state';stateLabel.append(state);
  if($('boardMode').value==='kanban')controls.append(laneLabel);controls.append(stateLabel);card.append(blockerLabel,controls);gs40AppendCardChildren(card,w);
+ // Preserve authoritative child state/assignee; their detail popup is independently editable.
+ // Collapse the nested package by default on Kanban to keep each Story/PBI card compact.
+ if($('boardMode').value==='kanban'&&gs54IsStory(w)){
+  const nested=card.querySelector('.gs40-child-summary');
+  if(nested){nested.open=false;nested.classList.add('gs54-nested-tasks');
+   const count=nested.querySelector('summary');if(count)count.textContent=`Tasks and children · ${nested.querySelectorAll('.gs41-child-line').length} · expand to manage`;
+   const footer=nested.querySelector('small.muted');if(footer)footer.textContent='Checklist does not change ADO. Moving this Story card updates the parent and included Tasks.';
+  }
+ }
+if(gs54IsStory(w)&&gs56PackageChildren(w).length){if(w.contextOnly){const note=document.createElement('small');note.className='gs56-context-note';note.textContent='Parent context · not committed to this sprint';card.append(note);}if(gs56Ready(w)){const ready=document.createElement('strong');ready.className='gs56-ready';ready.textContent='✓ Tasks complete · ready to advance';card.append(ready);}}
 if(compactMode()){meta.classList.add('density-detail');status.classList.add('density-detail');controls.classList.add('density-detail');const toggle=document.createElement('button');toggle.type='button';toggle.className='secondary compact-controls-toggle';toggle.textContent='Edit';toggle.onclick=()=>controls.classList.toggle('density-detail');card.append(toggle);}return card;
 }
 function renderHierarchy(selected){
@@ -1968,7 +2122,7 @@ function renderHierarchy(selected){
  const children=new Map();const roots=[];
  for(const w of nodes){if(w.parentId&&w.parentId!==w.id&&byId.has(w.parentId)){if(!children.has(w.parentId))children.set(w.parentId,[]);children.get(w.parentId).push(w);}else roots.push(w);}
  const order=['Epic','Feature','User Story','Product Backlog Item','Bug','Task'];const rank=w=>{const i=order.indexOf(w.type);return i<0?99:i;};
- const sort=(a,b)=>a.project.localeCompare(b.project)||rank(a)-rank(b)||a.id-b.id;
+ const sort=(a,b)=>a.id-b.id;
  const rendered=new Set();
  function appendBranch(parent,w){if(rendered.has(w.id))return;rendered.add(w.id);const childrenOf=(children.get(w.id)||[]).sort(sort);
   const node=document.createElement('div');node.className='hierarchy-node';
@@ -1979,12 +2133,13 @@ function renderHierarchy(selected){
  for(const w of nodes)if(!rendered.has(w.id))appendBranch(root,w);
 }
 async function dropOnCell(id,column,lane,cell){
- const w=assignedSelection().find(x=>x.id===id);if(!w)return;
+ const w=[...assignedSelection(),...(typeof ancestorItems==='undefined'?[]:ancestorItems)].find(x=>x.id===id);if(!w)return;
  const oldColumn=boardColumn(w),oldLane=laneFor(id);
  if(column===oldColumn&&lane===oldLane)return;
  cell.classList.add('drop-pending');
  try{
-  if(column!==oldColumn){
+  if(column!==oldColumn&&typeof gs54IsStory==='function'&&typeof gs56PackageChildren==='function'&&gs54IsStory(w)&&gs56PackageChildren(w).length){if(!await gs56MovePackage(w,column))return;}
+  else if(column!==oldColumn){
    const states=await getStates(w);
    const key=workflowKey(w),terminal=workflowNativeTerminal.get(key)||new Set();
    const originalOverride=currentSprint()?.doneDisplayIds?.[w.id];
@@ -2028,6 +2183,26 @@ async function dropOnCell(id,column,lane,cell){
  }catch(e){notify(`Cannot move #${id}: ${e.message}`,true);}
  finally{cell.classList.remove('drop-pending');renderBoard();}
 }
+// v1.0.55: Four primary workflow columns use all remaining desktop viewport space.
+// Additional columns scroll inside the board; neither content nor card titles dictate width.
+function gs55SizeBoardGrid(grid,board,count,compact){
+ const available=Math.max(0,board.clientWidth||board.getBoundingClientRect().width||0);
+ const label=110,gap=6,min=compact?205:240;
+ const capacity=Math.max(1,Math.min(4,Math.floor((available-label+gap)/(min+gap))));
+ const visibleCount=Math.min(count,capacity);
+ const width=Math.max(min,Math.floor((available-label-gap*visibleCount)/visibleCount));
+ grid.style.gridTemplateColumns=`${label}px repeat(${count}, ${width}px)`;
+ grid.style.setProperty('--gs55-board-width',count<=capacity?'100%':'max-content');
+ grid.style.width=count<=capacity?'100%':'max-content';
+ grid.style.minWidth=count<=capacity?'0':'max-content';
+ grid.dataset.visibleColumns=String(visibleCount);
+ return {visibleCount,columnWidth:width};
+}
+function gs55ResizeBoardColumns(){
+ const board=$('board'),grid=board?.querySelector('.kanban-grid');
+ if(grid)gs55SizeBoardGrid(grid,board,Math.max(1,grid.children.length?Number(grid.dataset.totalColumns)||4:4),compactMode());
+ updateKanbanScrollControls();
+}
 function updateKanbanScrollControls(){
  const wrap=$('kanbanScrollControls'),board=$('board');
  if(!wrap||!board)return;
@@ -2038,19 +2213,39 @@ function updateKanbanScrollControls(){
  $('kanbanScrollLeft').disabled=board.scrollLeft<=2;
  $('kanbanScrollRight').disabled=board.scrollLeft+board.clientWidth>=board.scrollWidth-3;
 }
+// Preserve the viewport during a Board redraw. Replacing the full grid briefly
+// removes its height; browsers otherwise clamp the document scroll to the top.
+// Remember both the document and any scrollable ADO host containers, not just
+// the horizontal #board scroll position.
+function gs59CaptureBoardScroll(board){
+ const positions=[];const seen=new Set();
+ const remember=node=>{if(!node||seen.has(node))return;seen.add(node);positions.push([node,Number(node.scrollTop)||0,Number(node.scrollLeft)||0]);};
+ for(let node=board;node;node=node.parentElement)remember(node);
+ remember(document.scrollingElement||document.documentElement);
+ const win=typeof window!=='undefined'?window:null;
+ const x=win&&Number.isFinite(win.scrollX)?win.scrollX:null;
+ const y=win&&Number.isFinite(win.scrollY)?win.scrollY:null;
+ return ()=>{
+  for(const [node,top,left] of positions){node.scrollTop=top;node.scrollLeft=left;}
+  if(win&&typeof win.scrollTo==='function'&&x!==null&&y!==null){try{win.scrollTo({left:x,top:y,behavior:'instant'});}catch{try{win.scrollTo(x,y);}catch{}}}
+ };
+}
 function renderHybridBoard(){
- const board=$('board');const previousScroll=board.scrollLeft;board.replaceChildren();
- const selected=assignedSelection(),visible=selected.filter(w=>!isRemoved(w)&&!isPlanningContextType(w));
+ const board=$('board');const restoreViewport=gs59CaptureBoardScroll(board);const previousScroll=board.scrollLeft;board.replaceChildren();
+ const selected=assignedSelection(),groups=gs56BoardParents();
+ const visible=[...selected,...[...groups.withChildren.keys()].map(id=>groups.parents.get(id)).filter(w=>w&&!groups.members.has(Number(w.id)))].filter(w=>!isRemoved(w)&&(gs53CanBoardCard(w)||(gs54IsStory(w)&&groups.withChildren.has(Number(w.id))))&&(!gs54IsTask(w)||gs54AllowIndividualTasks()||!gs56BoardParent(w,groups)));
+ const uniqueVisible=[...new Map(visible.map(w=>[Number(w.id),w])).values()];
  const lanePicker=$('lanePicker'),chosen=lanePicker.value;lanePicker.replaceChildren();
  for(const name of laneNames())lanePicker.add(new Option(name,name));
  lanePicker.value=laneNames().includes(chosen)?chosen:'Default';
  const baseColumns=[...WORKFLOW_COLUMNS];
- if(visible.some(w=>workflowColumn(w)==='Other'))baseColumns.push('Other');
+ if(uniqueVisible.some(w=>workflowColumn(w)==='Other'))baseColumns.push('Other');
  const columns=boardColumns(baseColumns);
  if(!currentSprint()){board.textContent='Select a sprint to view its Kanban board.';}
  else{
   const grid=document.createElement('div');grid.className='kanban-grid'+(compactMode()?' compact-grid':'');
-  grid.style.gridTemplateColumns=`110px repeat(${columns.length}, minmax(${compactMode()?155:225}px,1fr))`;
+  grid.dataset.totalColumns=String(columns.length);
+  gs55SizeBoardGrid(grid,board,columns.length,compactMode());
   const corner=document.createElement('div');corner.className='kanban-header';corner.textContent='Swimlane';grid.append(corner);
   for(const column of columns){const head=document.createElement('div');head.className='kanban-header';head.textContent=column;if(verticalLanes().includes(column)){head.title='Compatible workflow category: '+(laneConfig(column)?.category||'In Progress');attachLaneActions(head,column,'vertical');}grid.append(head);}
   for(const lane of horizontalLanes()){
@@ -2058,17 +2253,39 @@ function renderHybridBoard(){
    for(const column of columns){
     const cell=document.createElement('div');cell.className='kanban-drop-cell';
     cell.setAttribute('aria-label',`${lane}, ${column}`);
-    for(const w of visible.filter(w=>verticalLanes().includes(column)?(lane==='Default'&&laneFor(w.id)===column):(laneFor(w.id)===lane&&boardColumn(w)===column)))cell.append(workItemCard(w));
+    const targetLane=verticalLanes().includes(column)?column:lane;
+    const cards=uniqueVisible.filter(w=>verticalLanes().includes(column)?(lane==='Default'&&laneFor(w.id)===column):(laneFor(w.id)===lane&&boardColumn(w)===column));
+    for(const w of gs53SortedCards(cards,targetLane,column)){const card=workItemCard(w);card.dataset.gs53Lane=targetLane;card.dataset.gs53Column=column;
+     card.addEventListener('dragover',e=>{e.preventDefault();e.stopPropagation();card.classList.add('gs53-drop-target');});
+     card.addEventListener('dragleave',()=>card.classList.remove('gs53-drop-target'));
+     card.addEventListener('drop',async e=>{e.preventDefault();e.stopPropagation();card.classList.remove('gs53-drop-target');
+      const id=Number(e.dataTransfer.getData('text/plain'));if(!Number.isSafeInteger(id)||id===Number(w.id))return;
+      const before=e.clientY<card.getBoundingClientRect().top+card.getBoundingClientRect().height/2;
+      const moved=[...assignedSelection(),...(typeof ancestorItems==='undefined'?[]:ancestorItems)].find(x=>Number(x.id)===id);if(!moved)return;
+      if(laneFor(id)!==targetLane||boardColumn(moved)!==column){
+       if(verticalLanes().includes(column))await moveLaneItem(id,targetLane);else await dropOnCell(id,column,targetLane,cell);
+       const refreshed=[...assignedSelection(),...(typeof ancestorItems==='undefined'?[]:ancestorItems)].find(x=>Number(x.id)===id);
+       if(!refreshed||laneFor(id)!==targetLane||boardColumn(refreshed)!==column)return;
+      }
+      await gs53SavePosition(id,targetLane,column,w.id,before);
+     });cell.append(card);}
     if(column!=='Other'){
      cell.addEventListener('dragover',e=>{e.preventDefault();e.dataTransfer.dropEffect='move';cell.classList.add('drag-over');});
      cell.addEventListener('dragleave',e=>{if(!cell.contains(e.relatedTarget))cell.classList.remove('drag-over');});
-     cell.addEventListener('drop',e=>{e.preventDefault();cell.classList.remove('drag-over');const id=Number(e.dataTransfer.getData('text/plain'));if(Number.isInteger(id))verticalLanes().includes(column)?void moveLaneItem(id,column):void dropOnCell(id,column,lane,cell);});
+     cell.addEventListener('drop',e=>{e.preventDefault();cell.classList.remove('drag-over');const id=Number(e.dataTransfer.getData('text/plain'));if(Number.isInteger(id)){
+       const moved=[...assignedSelection(),...(typeof ancestorItems==='undefined'?[]:ancestorItems)].find(w=>Number(w.id)===id);if(!moved)return;
+       const actualLane=verticalLanes().includes(column)?column:lane;
+       if(boardColumn(moved)===column&&laneFor(id)===actualLane){void gs53SavePosition(id,actualLane,column,null,false);return;}
+       void (async()=>{if(verticalLanes().includes(column))await moveLaneItem(id,column);else await dropOnCell(id,column,lane,cell);
+        if($('boardSort').value==='manual'){const updated=[...assignedSelection(),...(typeof ancestorItems==='undefined'?[]:ancestorItems)].find(w=>Number(w.id)===id);if(updated&&laneFor(id)===actualLane&&boardColumn(updated)===column)await gs53SavePosition(id,actualLane,column,null,false);}
+       })();
+      }});
     }
     grid.append(cell);
    }
   }
   board.append(grid);board.scrollLeft=previousScroll;
-  if(!visible.length){const note=document.createElement('p');note.className='muted';note.textContent='No executable work items are assigned yet. Swimlanes remain visible and ready for cards.';board.prepend(note);}
+  if(!uniqueVisible.length){const note=document.createElement('p');note.className='muted';note.textContent='No executable work items are assigned yet. Swimlanes remain visible and ready for cards.';board.prepend(note);}
  }
  renderHierarchy(selected);
  const mode=$('boardMode').value;
@@ -2076,6 +2293,9 @@ function renderHybridBoard(){
  $('kanbanView').classList.toggle('hidden',mode!=='kanban');
  $('hierarchyView').classList.toggle('hidden',mode!=='hierarchy');
  updateKanbanScrollControls();
+ // Restore after every synchronous redraw, including intermediate parent/Task
+ // updates during a grouped ADO move. No focus/scrollIntoView side effects.
+ restoreViewport();
 }
 function renderBoard(){renderHybridBoard();}
 async function changeState(w,state){if(!await updateWorkItemState(w,state))return;
@@ -2175,7 +2395,7 @@ $('auditExportButton').onclick=exportAutomatedAudit;
 try{const parsed=JSON.parse(localStorage.getItem(DIAG_KEY)||'[]');diagnosticEvents=Array.isArray(parsed)?parsed.slice(-DIAG_LIMIT).map(sanitizedDiagnosticEvent).filter(Boolean):[];}catch(_){diagnosticEvents=[];}startDiagnosticSession();
 window.addEventListener('error',e=>{if(/ResizeObserver loop (limit exceeded|completed with undelivered notifications)/i.test(String(e.message||'')))return;diagnostic('runtime.error',{message:String(e.message).slice(0,250)},'error');});
 window.addEventListener('unhandledrejection',e=>diagnostic('runtime.rejection',{message:String(e.reason?.message||e.reason).slice(0,250)},'error'));
-$('boardMode').onchange=()=>{rememberContext();renderBoard();};$('addLane').onclick=addLane;$('renameLane').onclick=renameLane;$('removeLane').onclick=removeLane;
+$('boardSort').onchange=()=>{rememberContext();renderBoard();};$('gs53SaveFeatureSettings').onclick=()=>void gs53SaveFeatureSettings();$('boardMode').onchange=()=>{rememberContext();renderBoard();};$('addLane').onclick=addLane;$('renameLane').onclick=renameLane;$('removeLane').onclick=removeLane;
 $('manageProjects').onclick=toggleProjectManager;$('includeProjects').onclick=()=>moveProjects(true);$('excludeProjects').onclick=()=>moveProjects(false);$('saveProjectPreferences').onclick=saveProjectPreferences;$('newSprint').onclick=newSprint;$('saveSprint').onclick=saveSprint;$('capture').onclick=capture;$('refresh').onclick=loadItems;$('stateFilter').onchange=()=>{renderBacklog();renderSuggestions();void loadItems();};$('sprintPicker').onchange=switchSprint;
  ['sprintName','start','end','goal','status'].forEach(id=>{ $(id).addEventListener('input',()=>{updateDirty();renderGuidance();});$(id).addEventListener('change',()=>{updateDirty();renderGuidance();}); });$('search').oninput=handleSearch;
 
@@ -2201,7 +2421,7 @@ $('project').onchange=rememberContext;
 $('kanbanScrollLeft').addEventListener('click',()=>{$('board').scrollBy({left:-Math.max(260,$('board').clientWidth*.65),behavior:'smooth'});});
 $('kanbanScrollRight').addEventListener('click',()=>{$('board').scrollBy({left:Math.max(260,$('board').clientWidth*.65),behavior:'smooth'});});
 $('board').addEventListener('scroll',updateKanbanScrollControls,{passive:true});
-window.addEventListener('resize',updateKanbanScrollControls);
+window.addEventListener('resize',gs55ResizeBoardColumns);
 
 $('lanePurpose').addEventListener('change',()=>{const preset=LANE_PRESETS[$('lanePurpose').value];if(preset)$('laneCategory').value=preset;refreshLaneOverride();});
 $('laneCategory').addEventListener('change',()=>{$('laneOverrideAccept').checked=false;refreshLaneOverride();});
@@ -2779,6 +2999,7 @@ async function autoReportObservation(s,found){
  // Always use complete assigned membership, not the executable-only report
  // subset: including a Feature/Epic used to disable auto observations entirely.
  if(!s||currentSprint()?.id!==s.id||sprintDirty()||projectsDirty())return;
+ if(typeof gs58PackageMoveActive!=='undefined'&&gs58PackageMoveActive){observationQueuedSprintId=s.id;return;}
  if(observationInFlight){observationQueuedSprintId=s.id;return;}
  const ids=[...new Set((s.itemIds||[]).map(Number))],all=new Map([...items,...assignedItems,...(found||[])].map(w=>[Number(w.id),w]));
  if(ids.some(id=>!all.has(id)))return; // never save an incomplete observation
@@ -2890,6 +3111,127 @@ function gs50DisplayObservations(snaps,mode){
  })}));
 }
 
+// Fixed-scope reporting model. Baseline mode attributes the latest known
+// positive estimate for every current sprint member to the start of the sprint.
+// Recorded historical completion remains strictly as observed. Missing members
+// in an older snapshot are treated as not yet complete, NOT retroactively done.
+function gs61BurndownPoints(snaps,mode,memberIds=[],liveItems=[]){
+ const ordered=[...snaps].filter(x=>reportSnapshotTimestamp(x.at)&&Array.isArray(x.items))
+  .sort((a,b)=>reportSnapshotTimestamp(a.at).localeCompare(reportSnapshotTimestamp(b.at)));
+ if(!ordered.length)return {points:[],baseline:0,fixed:false};
+ const ids=new Set((memberIds||[]).map(Number));
+ const byId=new Map();
+ for(const snap of ordered)for(const w of snap.items){
+  if(ids.size&&!ids.has(Number(w.id)))continue;
+  byId.set(Number(w.id),w);
+ }
+ // Current values override stale estimates, but only for IDs committed to
+ // this sprint; context parents are not silently added to commitment.
+ for(const w of liveItems||[]){if(ids.size&&!ids.has(Number(w.id)))continue;byId.set(Number(w.id),w);}
+ const baselineItems=(mode==='snapshot'?ordered[0].items:[...byId.values()]).filter(w=>!ids.size||ids.has(Number(w.id))).map(w=>({...w}));
+ // Prefer the positive latest estimate even when current state contains zero;
+ // positive historical estimates are still known until deliberately removed.
+ if(mode==='baseline'){
+  const latestPositive=new Map();
+  for(const snap of ordered)for(const w of snap.items){
+   const v=w.effort??w.storyPoints;
+   if(v!==null&&v!==undefined&&v!==''&&Number(v)>0)latestPositive.set(Number(w.id),{effort:w.effort,storyPoints:w.storyPoints});
+  }
+  for(const w of liveItems||[]){const v=w.effort??w.storyPoints;if(v!==null&&v!==undefined&&v!==''&&Number(v)>0)latestPositive.set(Number(w.id),{effort:w.effort,storyPoints:w.storyPoints});}
+  for(let i=0;i<baselineItems.length;i++){
+   const est=latestPositive.get(Number(baselineItems[i].id));
+   if(est)baselineItems[i]={...baselineItems[i],...est};
+  }
+ }
+ const fixed=mode==='baseline'||mode==='snapshot';
+ const baseline=reportCommittedProgress(baselineItems,baselineItems).total;
+ const points=ordered.map(snap=>{
+  const progress=fixed?reportCommittedProgress(baselineItems,snap.items):reportCommittedProgress(snap.items,snap.items);
+  return {day:reportObservationDay(snap.at),timestamp:Date.parse(reportSnapshotTimestamp(snap.at)),...progress};
+ });
+ return {points,baseline,fixed,baselineItems};
+}
+
+
+// v1.0.62: revision-backed historical completion. The registry's snapshots
+// are immutable. Native ADO revisions are read-only and kept in session memory.
+// Board-only Done overrides have no native historical timestamp and are flagged.
+const gs62HistoryCache=new Map();
+let gs62HistoryRun=null;
+function gs62HistoryCandidates(work,snapshots){
+ const observedCompleted=new Set((snapshots||[]).flatMap(s=>s.items||[]).filter(reportCompletedState).map(w=>Number(w.id)));
+ return work.filter(w=>reportCompletedState(w)||observedCompleted.has(Number(w.id)));
+}
+async function gs62GetRevisions(id){
+ const events=[];
+ for(let skip=0;skip<1000;skip+=200){
+  const response=await api(`/_apis/wit/workitems/${encodeURIComponent(id)}/revisions?$top=200&$skip=${skip}&api-version=7.1`);
+  const revisions=Array.isArray(response?.value)?response.value:[];
+  for(const revision of revisions){
+   const fields=revision?.fields||{};
+   const at=reportSnapshotTimestamp(fields['System.ChangedDate']||revision?.revisedDate);
+   const state=fields['System.State'];
+   if(at&&typeof state==='string'&&state.trim())events.push({at,state});
+  }
+  if(revisions.length<200)return {events,complete:true};
+ }
+ return {events,complete:false,reason:'Revision history exceeds the 1,000-revision safety limit'};
+}
+function gs62HistoryModel(baselineItems,history,start,end,liveProgress){
+ const committed=[...baselineItems];
+ const byId=new Map(committed.map(w=>[Number(w.id),w]));
+ const events=[],unknown=[];
+ const startTime=Date.parse(start+'T00:00:00Z');
+ const finishTime=Date.parse(end+'T23:59:59Z');
+ for(const w of committed){
+  const entry=history.get(Number(w.id));
+  if(!entry||!entry.complete){if(reportCompletedState(w))unknown.push(Number(w.id));continue;}
+  const revisions=[...entry.events].sort((a,b)=>a.at.localeCompare(b.at));
+  if(reportCompletedState(w)&&!revisions.some(rev=>['Done','Closed'].includes(workflowCategory(w,rev.state)))){
+   unknown.push(Number(w.id));continue;
+  }
+  for(const rev of revisions){const at=Date.parse(rev.at);
+   if(Number.isFinite(at)&&at>=startTime&&at<=finishTime){
+    const stage=workflowCategory(w,rev.state);
+    if(stage==='Done'||stage==='Closed'||stage==='In Progress'||stage==='To Do')events.push({id:Number(w.id),at,day:rev.at.slice(0,10),stage});
+   }
+  }
+ }
+ events.sort((a,b)=>a.at-b.at);
+ const status=new Map(committed.map(w=>[Number(w.id),'In Progress']));
+ const rows=()=>committed.map(w=>({...w,state:status.get(Number(w.id))==='Done'?'Done':'Active',deliveryCategory:status.get(Number(w.id))==='Done'?'Done':status.get(Number(w.id))==='Closed'?'Closed':'In Progress',completionCategory:status.get(Number(w.id))==='Done'?'Done':status.get(Number(w.id))==='Closed'?'Closed':'In Progress'}));
+ const baseline=reportCommittedProgress(committed,rows());
+ const points=[{day:start,timestamp:startTime,...baseline,revision:true}];
+ for(const e of events){status.set(e.id,e.stage);const result=reportCommittedProgress(committed,rows());
+  if(result.remaining!==points.at(-1).remaining){
+   const point={day:e.day,timestamp:e.at,...result,revision:true};
+   if(points.length>1&&points.at(-1).day===e.day)points[points.length-1]=point;
+   else points.push(point);
+  }
+ }
+ const final=points.at(-1);
+ const mismatch=!!liveProgress&&(Math.abs(final.remaining-liveProgress.remaining)>0.001);
+ return {points,unknown,events:events.length,unverified:mismatch,verifiedRemaining:final.remaining,liveRemaining:liveProgress?.remaining};
+}
+function gs62KickoffHistory(s,live,mode){
+ if(mode!=='baseline'||!s?.id||!Array.isArray(live)||!live.length||typeof api!=='function')return;
+ const targets=gs62HistoryCandidates(live,s.snapshots||[]);
+ const missing=targets.filter(w=>!gs62HistoryCache.has(Number(w.id)));
+ if(!missing.length)return;
+ if(gs62HistoryRun)return;
+ // Limit concurrent read-only requests to protect large ADO projects.
+ const sprintId=s.id;
+ gs62HistoryRun=(async()=>{
+  let pointer=0;
+  const worker=async()=>{while(pointer<missing.length){const w=missing[pointer++];const id=Number(w.id);
+   try{gs62HistoryCache.set(id,await gs62GetRevisions(id));}
+   catch(e){gs62HistoryCache.set(id,{events:[],complete:false,reason:String(e.message||e)});diagnostic('reports.revision_history_failed',{itemId:id,errorCode:'read_failed'},'warn');}
+  }};
+  await Promise.all(Array.from({length:Math.min(4,missing.length)},()=>worker()));
+  diagnostic('reports.revision_history_loaded',{count:missing.length,failed:missing.filter(w=>!gs62HistoryCache.get(Number(w.id))?.complete).length,successful:missing.filter(w=>gs62HistoryCache.get(Number(w.id))?.complete).length});
+ })().finally(()=>{gs62HistoryRun=null;if(currentSprint()?.id===sprintId&&typeof renderVelocityBurndown==='function')renderVelocityBurndown();});
+}
+
 function reportCompletedState(w){
  // New snapshots retain the sprint-specific delivery stage as-of capture.
  // Older immutable snapshots retain their recorded native category; never
@@ -2926,7 +3268,7 @@ function renderVelocityBurndown(){
   if(velocityRows.some(row=>row.value===null))velocity.append(reportNode('p','muted','A dash means no saved history for that sprint; missing measurements are not zero velocity.'));
  }else reportEmptyChart(velocity,'Historical velocity not recorded',`${history.length} previous sprint(s) found, but none has a dated work-item observation. Missing history cannot be reconstructed reliably from current Azure DevOps states.`);
  const coverage=reportCoverage(),liveWork=reportWork();
- if(!coverage.missing.length&&coverage.assigned){const live=reportCommittedProgress(liveWork,liveWork);velocity.append(reportNode('p','gs-health-note',`Current sprint (${s.name}) is separate from historical velocity: ${live.completed} completed points and ${live.remaining} remaining points; ${live.completedItems} of ${live.totalItems} executable commitment units delivered.`));}
+ if(!coverage.missing.length&&coverage.assigned){const live=reportCommittedProgress(liveWork,liveWork);velocity.append(reportNode('h4','','Current sprint · live delivery (not historical velocity)'));reportBurndownProgress(velocity,live,s.name+' · completed versus remaining effort');velocity.append(reportNode('p','gs-health-note',`${live.completed} completed points and ${live.remaining} remaining points; ${live.completedItems} of ${live.totalItems} executable commitment units delivered. Historical velocity uses only previous ended sprints.`));}
  else if(coverage.missing.length)velocity.append(reportNode('p','muted',`${coverage.missing.length} items are not loaded; current-sprint completion cannot be verified.`));
  const detail=reportNode('details','gs-chart-details');detail.append(reportNode('summary','','View historical velocity data'),table);velocity.append(detail,reportNode('p','muted','Previous eight ended sprints in this workspace, ordered by start date. Each available bar uses its last saved observation, not an inferred final result. Done and Closed count as delivered work; shared parent/child effort is counted once. Unrecorded history is excluded, not treated as zero.'));
  const snaps=(s.snapshots||[]).filter(x=>reportSnapshotTimestamp(x.at)&&Array.isArray(x.items)).sort((a,b)=>reportSnapshotTimestamp(a.at).localeCompare(reportSnapshotTimestamp(b.at)));
@@ -2935,13 +3277,81 @@ function renderVelocityBurndown(){
   if(committed&&!reportCoverage().missing.length){const progress=reportCommittedProgress(live,live);burn.append(reportNode('p','gs-health-note',`Live sprint progress: ${progress.completed} completed points, ${progress.remaining} remaining points (${progress.completedItems}/${progress.totalItems} executable items).`));}
   if(committed&&!reportCoverage().missing.length)reportEmptyChart(burn,'No burndown trend yet','Current progress is shown above. A burndown line needs observations from at least two different dates; no observations have been recorded.');else reportEmptyChart(burn,'Burndown history not yet available','A dated trend needs recorded observations.');return;
  }
- const mode=typeof gs50EffortMode==='function'?gs50EffortMode(s):'actual',displaySnaps=typeof gs50DisplayObservations==='function'?gs50DisplayObservations(snaps,mode):snaps;
- const base=displaySnaps[0].items;const data=displaySnaps.map(x=>({day:reportObservationDay(x.at),...reportCommittedProgress(x.items,x.items)}));const unique=[...new Map(data.map(x=>[x.day,x])).values()];const latest=data[data.length-1];
- const live=reportWork();if(live.length===new Set((s.itemIds||[]).map(Number)).size || (s.itemIds||[]).every(id=>[...items,...assignedItems].some(w=>Number(w.id)===Number(id)))){const current=reportCommittedProgress(live,live);burn.append(reportNode('p','gs-health-note',`Live sprint progress: ${current.completed} completed points, ${current.remaining} remaining points (${current.completedItems}/${current.totalItems} executable items). Historical charts update only from saved observations.`));}
- burn.append(reportNode('p','muted',`Last recorded observation: ${latest.completed} completed points, ${latest.remaining} remaining points (${latest.completedItems} of ${latest.totalItems} executable items completed).`));
- if(data.some(p=>p.total!==data[0].total||p.totalItems!==data[0].totalItems))burn.append(reportNode('p','gs-health-note','Sprint membership or estimates changed between recorded observations. The actual line reflects each dated observation; the ideal line is based on the earliest recorded baseline and is not a fixed-scope comparison.')); 
- if(unique.length<2){reportEmptyChart(burn,'Burndown requires more history',`Only ${unique.length} observation day is recorded. A completed/remaining bar is not a burndown trend. Global Sprints records one observation each day a sprint is loaded, even if nothing changes.`);return;}
- const max=Math.max(1,...unique.map(x=>x.total));const start=s.start&&reportSafeDate(s.start)?s.start:unique[0].day,end=s.end&&reportSafeDate(s.end)?s.end:unique[unique.length-1].day,span=Math.max(1,reportDay(end)-reportDay(start));const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 700 220');svg.setAttribute('role','img');svg.setAttribute('aria-label','Remaining estimated effort compared with ideal burndown');svg.style.width='100%';svg.style.maxHeight='270px';const ns='http://www.w3.org/2000/svg';const add=(tag,attrs)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));svg.append(el);return el;};const x=d=>40+Math.max(0,Math.min(1,(reportDay(d)-reportDay(start))/span))*640,y=n=>190-(n/max)*160;add('line',{x1:40,y1:190,x2:680,y2:190,stroke:'currentColor','stroke-opacity':'.4'});add('line',{x1:40,y1:30,x2:40,y2:190,stroke:'currentColor','stroke-opacity':'.4'});add('line',{x1:x(start),y1:y(unique[0].total),x2:x(end),y2:y(0),stroke:'#8a9bab','stroke-dasharray':'7 5','stroke-width':2});add('polyline',{points:unique.map(p=>`${x(p.day)},${y(p.remaining)}`).join(' '),fill:'none',stroke:'#287fc1','stroke-width':3});for(const p of unique)add('circle',{cx:x(p.day),cy:y(p.remaining),r:4,fill:'#287fc1'});burn.append(svg,reportNode('p','muted',`Blue solid: observed remaining effort over ${unique.length} recorded dates · Grey dashed: ideal from initial recorded scope. ${unique[0].day} to ${unique[unique.length-1].day}. Changes between observations have not been invented.`));
+ const mode=typeof gs50EffortMode==='function'?gs50EffortMode(s):'actual';
+ const live=reportWork();
+ // Report work intentionally excludes planning-only Features/Epics and removed items.
+ // Source completeness must be checked against ALL loaded ADO assignments, not
+ // this effort-accounting collection, or history reconstruction never starts.
+ const completeLive=coverage.assigned>0&&!coverage.missing.length;
+ if(typeof diagnostic==='function')diagnostic('reports.history_eligibility',{mode,assigned:coverage.assigned,loaded:coverage.assigned-coverage.missing.length,planningContext:(coverage.context||[]).length,executable:(coverage.executable||[]).length,effortUnits:live.length,eligible:completeLive});
+ const model=gs61BurndownPoints(snaps,mode,s.itemIds||[],completeLive?live:[]);
+ const data=model.points,latest=data.at(-1);
+ const current=completeLive?reportCommittedProgress(live,live):null;
+ // The revision timeline is computed from authoritative ADO state transitions,
+ // never from guesses about dates between saved reporting observations.
+ const candidates=mode==='baseline'&&completeLive&&typeof gs62HistoryCandidates==='function'?gs62HistoryCandidates(live,s.snapshots||[]):[];
+ const pending=candidates.filter(w=>!gs62HistoryCache.has(Number(w.id)));
+ const failed=candidates.filter(w=>gs62HistoryCache.has(Number(w.id))&&!gs62HistoryCache.get(Number(w.id))?.complete);
+ const ready=candidates.length-pending.length-failed.length;
+ if(mode==='baseline'&&typeof diagnostic==='function')diagnostic('reports.history_coverage',{source:'ado-revisions',candidates:candidates.length,pending:pending.length,ready,failed:failed.length,excluded:Math.max(0,coverage.assigned-candidates.length)});
+ const startDate=s.start&&reportSafeDate(s.start)?s.start:data[0].day;
+ const endDate=s.end&&reportSafeDate(s.end)?s.end:reportToday();
+ const historical=mode==='baseline'&&completeLive&&candidates.length&&!pending.length
+  ?gs62HistoryModel(model.baselineItems,gs62HistoryCache,startDate,endDate,current):null;
+ if(pending.length)gs62KickoffHistory(s,live,mode);
+ const reportSource=mode!=='baseline'?'saved-observations':!completeLive?'incomplete-ado-coverage':pending.length?'revision-history-loading':!candidates.length?'no-revision-candidates':historical?.points.length>1?'ado-revisions':'revision-history-insufficient';
+ if(typeof diagnostic==='function')diagnostic('reports.burndown_source',{mode,source:reportSource,baseline:model.baseline,liveRemaining:current?.remaining??null,assigned:coverage.assigned,effortUnits:live.length});
+ burn.append(reportNode('p','gs-health-note',`Burndown data source: ${reportSource.replaceAll('-', ' ')}. Revision coverage: ${ready} verified, ${pending.length} loading, ${failed.length} failed, ${Math.max(0,coverage.assigned-candidates.length)} excluded/non-completion assignments.`));
+ // A live endpoint is not a stored historical observation. Display it only
+ // when the Board has moved beyond the latest saved snapshot.
+ const livePoint=current&&(current.remaining!==latest.remaining||current.total!==latest.total)
+  ?{day:reportToday(),timestamp:Date.now(),...current,live:true}:null;
+ const displayData=livePoint?[...data,livePoint]:data;
+ const daily=[...new Map(displayData.map(p=>[p.day,p])).values()];
+ const intraday=daily.length<2&&displayData.length>=2;
+ const observedPlot=intraday?[...new Map(displayData.filter(p=>Number.isFinite(p.timestamp)).map(p=>[p.timestamp,p])).values()]:daily;
+ const plotted=mode==='baseline' ? (historical?.points.length>1?historical.points:[]) : observedPlot;
+ const usingRevisions=historical?.points.length>1;
+ if(mode==='baseline'&&pending.length)burn.append(reportNode('p','gs-health-note',`Loading read-only Azure DevOps completion history for ${pending.length} work item(s). Saved snapshots are not changed.`));
+ if(mode==='baseline'&&historical){
+  burn.append(reportNode('p','gs-health-note',`ADO revision timeline: ${historical.events} dated state changes checked. ${historical.unknown.length} completed item(s) have no verified native completion date.${historical.unverified?' Live remaining effort differs from verified revision history; the difference is not assigned a fabricated date.':''}`));
+ }
+
+ if(current)burn.append(reportNode('p','gs-health-note',`Live sprint progress: ${current.completed} completed points, ${current.remaining} remaining points (${current.completedItems}/${current.totalItems} executable items). Historical observations are unchanged.`));
+ burn.append(reportNode('p','muted',`Last saved observation: ${latest.completed} completed points, ${latest.remaining} remaining points (${latest.completedItems} of ${latest.totalItems} executable items completed).`));
+ if(mode==='baseline')burn.append(reportNode('p','gs-health-note',`Sprint baseline: ${model.baseline} points attributed to sprint start using latest known estimates for current membership. Recorded completion dates remain unchanged.`));
+ else if(data.some(p=>p.total!==data[0].total||p.totalItems!==data[0].totalItems))burn.append(reportNode('p','gs-health-note','Recorded scope changed during the sprint. Actual-entry-date mode preserves each observed estimate and membership.'));
+ if(mode==='baseline'&&pending.length){reportBurndownProgress(burn,current||latest,'Completed versus remaining effort');reportEmptyChart(burn,'Reconstructing dated progress','ADO work-item revision history is loading. A flat line followed by an unverified final drop is intentionally suppressed.');return;}
+ if(mode==='baseline'&&!completeLive){reportBurndownProgress(burn,current||latest,'Completed versus remaining effort');reportEmptyChart(burn,'ADO coverage incomplete',`${coverage.missing.length} assigned source work item(s) could not be loaded. The saved observation trend is not silently substituted for the revision timeline.`);return;}
+ if(mode==='baseline'&&!candidates.length){reportBurndownProgress(burn,current||latest,'Completed versus remaining effort');reportEmptyChart(burn,'No dated completion candidates','No completed work items were identified for revision-based reconstruction. Current progress is shown without a fabricated timeline.');return;}
+ if(plotted.length<2){reportBurndownProgress(burn,current||latest,'Completed versus remaining effort');reportEmptyChart(burn,'Burndown requires more history',`Only ${daily.length} observation day and ${plotted.length} distinct observation point are recorded. No historical completion dates have been invented.`);return;}
+ if(mode==='baseline'&&historical&&!usingRevisions){reportBurndownProgress(burn,current||latest,'Completed versus remaining effort');reportEmptyChart(burn,'Completion dates unverified','No dated native ADO completion transitions were found within this sprint. Saved progress is shown above, without inventing when it occurred.');return;}
+ const max=Math.max(1,model.baseline,...plotted.map(p=>p.total),current?.total||0);
+ const start=s.start&&reportSafeDate(s.start)?s.start:plotted[0].day,end=s.end&&reportSafeDate(s.end)?s.end:plotted.at(-1).day;
+ const span=Math.max(1,reportDay(end)-reportDay(start));
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 700 220');svg.setAttribute('role','img');svg.setAttribute('aria-label','Sprint remaining effort and sprint-start ideal burndown');svg.style.width='100%';svg.style.maxHeight='270px';const ns='http://www.w3.org/2000/svg';const add=(tag,attrs)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));svg.append(el);return el;};
+ const x=p=>40+Math.max(0,Math.min(1,(reportDay(p.day)-reportDay(start))/span))*640;
+ const y=n=>190-(n/max)*160;
+ add('line',{x1:40,y1:190,x2:680,y2:190,stroke:'currentColor','stroke-opacity':'.4'});
+ add('line',{x1:40,y1:30,x2:40,y2:190,stroke:'currentColor','stroke-opacity':'.4'});
+ const idealBaseline=mode==='baseline'||mode==='snapshot'?model.baseline:plotted[0].total;
+ add('line',{x1:40,y1:y(idealBaseline),x2:680,y2:y(0),stroke:'#8a9bab','stroke-dasharray':'7 5','stroke-width':2});
+ // A staircase is honest about changes between captures: remaining effort is
+ // constant until the next known observation. We never infer a completion date.
+ const steps=[];
+ if(mode==='baseline'&&reportSafeDate(start))steps.push([40,y(model.baseline)]);
+ for(const point of plotted){const px=x(point),py=y(point.remaining);
+  if(steps.length)steps.push([px,steps.at(-1)[1]]);
+  steps.push([px,py]);
+ }
+ if(steps.length===1)steps.push([steps[0][0],steps[0][1]]);
+ add('polyline',{points:steps.map(([px,py])=>`${px},${py}`).join(' '),fill:'none',stroke:'#287fc1','stroke-width':3});
+ for(const point of plotted)add('circle',{cx:x(point),cy:y(point.remaining),r:4,fill:'#287fc1'});
+ if(usingRevisions&&historical.unverified&&current){const px=x({day:reportToday()}),last=plotted.at(-1);add('line',{x1:x(last),y1:y(last.remaining),x2:px,y2:y(current.remaining),stroke:'#d97706','stroke-width':2,'stroke-dasharray':'4 5'});add('circle',{cx:px,cy:y(current.remaining),r:4,fill:'#d97706'});}
+ if(current&&mode==='baseline'&&current.total!==model.baseline)burn.append(reportNode('p','gs-health-note',`Current live total (${current.total}) differs from the reconstructed baseline (${model.baseline}); review historical membership and estimates before interpreting the comparison.`));
+ burn.append(svg,reportNode('p','muted',usingRevisions
+  ?`Blue steps: dated native Azure DevOps state transitions; grey dashed: ideal sprint-start baseline. ${historical.unverified?'Orange dotted segment: current Board completion with unavailable historical transition date, NOT observed historical burn.':''} No saved observation or work-item record was altered.`
+  :`Blue steps: remaining effort at ${plotted.length} recorded observation${plotted.length===1?'':'s'}${intraday?' (multiple observations on one day)':''}; horizontal segments do not assert an exact completion time. Grey dashed: ideal decline from ${idealBaseline} points at sprint start to zero at sprint end. ${plotted[0].day} to ${plotted.at(-1).day}.${livePoint?' Final point is the current live Board, not a saved historical observation.':''}`));
 }
 
 async function captureReportObservation(){const s=currentSprint();if(!s)return notify('Select a sprint.',true);const all=new Map([...items,...assignedItems].map(w=>[Number(w.id),w]));const missing=(s.itemIds||[]).filter(id=>!all.has(Number(id)));if(missing.length)return notify('Cannot capture incomplete observation: '+missing.length+' work items not loaded.',true);const snap={at:new Date().toISOString(),items:s.itemIds.map(id=>{const w=all.get(Number(id));return {id:w.id,project:w.project,title:w.title,type:w.type,state:w.state,completionCategory:workflowColumn(w),deliveryCategory:boardColumn(w),effort:w.effort,storyPoints:w.storyPoints,parentId:w.parentId||null,remainingWork:w.remainingWork??null};})};const ok=await persist(r=>{const target=r.sprints.find(x=>x.id===s.id);target.snapshots||=[];target.snapshots.push(snap);target.snapshots=retainReportHistory(target.snapshots);},false);if(ok){renderSprintHealth();notify('Dated work-item observation captured.');}}
@@ -3866,7 +4276,7 @@ async function createNewSprintFromDialog(){
    // Verify current native states before changing either sprint. A failed lookup changes nothing.
    notify('Checking unfinished work before rollover…');
    const open=await gs50ReadOpenItems(source);
-   const ids=[...new Set(open.map(w=>Number(w.id)))];
+   const ids=[...new Set(open.filter(w=>!gs53IsFeature(w)||activeWorkspace()?.allowFeatureCards===true).map(w=>Number(w.id)))];
    if(!confirm(`Complete "${source.name}" and create "${name}" (${start} to ${end})?\n\nCarry forward ${ids.length} currently unfinished work item(s). Previous membership, historical reports, native Azure DevOps iterations, and Outlook meetings remain unchanged.`))return;
    const targetId=await gs51CommitRollover({source,name,start,end,goal,openIds:ids});
    if(!targetId)return;

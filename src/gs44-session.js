@@ -1,7 +1,7 @@
 /* v1.0.44: stale ADO iframe recovery. No SDK calls or reloads while writes are unresolved. */
 const GS44Session=(()=>{
  const IDLE_MS=5*60*1000, DRAFT_KEY='pnpc-gs-recovery-draft-v1', RELOAD_KEY='pnpc-gs-last-automatic-reload-v1';
- let inactiveAt=0,lastInteraction=Date.now(),writeCount=0,cardProvider=null,reloading=false,pending=false,deferredScheduled=false;
+ let inactiveAt=0,lastInteraction=Date.now(),writeCount=0,cardProvider=null,reloading=false,pending=false,deferredScheduled=false,renewalInFlight=null;
  const diagnosticSafe=(kind,details)=>{try{diagnostic(kind,details,'warn');}catch{}};
  const session=()=>{try{return window.sessionStorage||sessionStorage;}catch{return null;}};
  function readDraft(){try{const raw=session()?.getItem(DRAFT_KEY);if(!raw)return null;const data=JSON.parse(raw);if(!data||Date.now()-data.at>30*60*1000){session()?.removeItem(DRAFT_KEY);return null;}return data;}catch{return null;}}
@@ -29,6 +29,17 @@ const GS44Session=(()=>{
   reloading=true;diagnosticSafe('session.reload',{reason,hadUnsavedDraft:hasRecoveredDraft()});
   try{window.location.reload();}catch(e){reloading=false;pending=true;notice('Automatic session refresh was blocked. Reload the extension manually after saving your work.');diagnosticSafe('session.reload_blocked',{reason:String(e?.name||'reload')});}
  }
+ // Shared renewal prevents bursts of simultaneous reads from racing to reset SDK credentials.
+ // Callers confirm actual API success; renewal alone never asserts an authenticated session.
+ function renewAccessToken(client){
+  if(renewalInFlight)return renewalInFlight;
+  diagnosticSafe('session.token_renewal_started',{});
+  renewalInFlight=Promise.resolve().then(()=>client.getAccessToken()).then(value=>{
+   if(!value)throw Error('Host did not return a refreshed access token');
+   diagnosticSafe('session.token_renewal_ready',{});return value;
+  }).catch(error=>{diagnosticSafe('session.token_renewal_failed',{reason:String(error?.name||'token')});throw error;}).finally(()=>{renewalInFlight=null;});
+  return renewalInFlight;
+ }
  function markAuthenticationFailure(status){pending=true;diagnosticSafe('session.authentication_stale',{status});setTimeout(()=>reload('authentication'),120);}
  function resume(reason){
   const since=inactiveAt?Date.now()-inactiveAt:0;inactiveAt=0;
@@ -47,6 +58,6 @@ const GS44Session=(()=>{
  function beginWrite(){writeCount++;}
  function endWrite(){writeCount=Math.max(0,writeCount-1);if(pending&&writeCount===0)setTimeout(()=>reload('deferred'),0);}
  function resumeDeferred(){if(pending&&writeCount===0)setTimeout(()=>reload('deferred'),0);}
- return {start,setCardProvider,restoreCard,hasRecoveredDraft,markAuthenticationFailure,beginWrite,endWrite,resumeDeferred,reload};
+ return {start,setCardProvider,restoreCard,hasRecoveredDraft,markAuthenticationFailure,renewAccessToken,beginWrite,endWrite,resumeDeferred,reload};
 })();
 GS44Session.start();

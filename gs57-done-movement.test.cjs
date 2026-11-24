@@ -1,0 +1,31 @@
+'use strict';
+const assert=require('assert'),fs=require('fs'),vm=require('vm');
+const source=fs.readFileSync(__dirname+'/src/app-main.js','utf8');
+const workflow=source.slice(source.indexOf('function stateCandidates(w,column,states){'),source.indexOf('async function validateStateTransition('));
+const grouping=source.slice(source.indexOf('function gs54IsTask(w){'),source.indexOf('function gs53FeatureTypes(){'));
+const records=[{id:101,type:'User Story',project:'A',state:'Active'},{id:102,parentId:101,type:'Task',project:'A',state:'Active'},{id:103,parentId:101,type:'Task',project:'A',state:'Active'}];
+const sprint={itemIds:records.map(x=>x.id),doneDisplayIds:{},taskChecks:{}};
+const writes=[],messages=[],events=[];
+let saveFails=false,failAt=0;
+const metadata=new Map([['A::User Story',new Map([['active',{category:'In Progress'}],['resolved',{category:'Done'}],['closed',{category:'Closed'}]])],['A::Task',new Map([['active',{category:'In Progress'}],['done',{category:'Closed'}],['closed',{category:'Closed'}]])]]);
+const scope={Map,Set,String,Number,Math,Error,console,assignedSelection:()=>records,ancestorItems:[],activeWorkspace:()=>({}),currentSprint:()=>sprint,diagnostic:(kind,details)=>events.push({kind,details}),notify:msg=>messages.push(msg),renderBoard(){},nativeTerminal:(w,state)=>state==='Closed',workflowColumn:w=>w.state==='Resolved'?'Done':w.state==='Closed'?'Closed':'In Progress',workflowCategory:(w,state)=>state==='Resolved'||state==='Done'?'Done':state==='Closed'?'Closed':'In Progress',workflowStateDetails:metadata,workflowKey:w=>`${w.project}::${w.type}`,stateCandidates:null,destinationState:async(w,col)=>col==='Done'?(w.type==='Task'?'Done':'Resolved'):'Closed',updateWorkItemState:async(w,state)=>{writes.push([w.id,state]);if(w.id===failAt)return false;w.state=state;return true;},saveLanes:async fn=>{if(saveFails)return false;fn(sprint);return true;}};
+vm.createContext(scope);vm.runInContext(grouping+'\n'+workflow,scope);
+const fn=name=>vm.runInContext(name,scope);
+(async()=>{
+  const doneChoices=fn('stateCandidates')(records[0],'Done',['Active','Resolved','Closed']);
+  assert.deepStrictEqual(Array.from(doneChoices),['Resolved'],'A true Done stage must not permit fallback to native Closed');
+  const taskChoices=fn('stateCandidates')(records[1],'Done',['Active','Done','Closed']);
+  assert.deepStrictEqual(Array.from(taskChoices),['Done'],'A Done-named native Completed state must be preferred over Closed');
+  assert(await fn('gs56MovePackage')(records[0],'Done'));
+  assert.deepStrictEqual(writes,[[101,'Resolved'],[102,'Done'],[103,'Done']]);
+  assert.strictEqual(sprint.doneDisplayIds[101],true,'Requested Done must remain Done even for native terminal states');
+  assert.strictEqual(sprint.taskChecks['102'],true);assert.strictEqual(sprint.taskChecks['103'],true);
+  // Unchecking is local only; a failed grouped native move must not mutate checklist.
+  sprint.taskChecks={};sprint.doneDisplayIds={};records.forEach(w=>w.state='Active');writes.length=0;failAt=102;
+  assert.strictEqual(await fn('gs56MovePackage')(records[0],'Done'),false);
+  assert.deepStrictEqual(sprint.taskChecks,{});assert.deepStrictEqual(sprint.doneDisplayIds,{});
+  failAt=0;saveFails=true;records.forEach(w=>w.state='Active');writes.length=0;
+  assert.strictEqual(await fn('gs56MovePackage')(records[0],'Done'),false);
+  assert.deepStrictEqual(sprint.taskChecks,{});assert(messages.some(m=>m.includes('could not be saved')));
+  console.log('PASS v1.0.57: native Done resolution, explicit Done placement, grouped task checks, failure boundaries');
+})().catch(e=>{console.error(e);process.exitCode=1});

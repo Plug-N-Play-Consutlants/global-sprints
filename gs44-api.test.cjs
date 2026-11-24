@@ -3,7 +3,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const src=fs.readFileSync('app.js','utf8');const start=src.indexOf('async function api(path,options={}){'),end=src.indexOf('// Azure DevOps identity/Graph APIs',start);assert(start>0&&end>start);
 const piece=src.slice(start,end);const good=v=>({ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>v});
 async function runFixture(responses,method){let index=0,stale=0,writes=0,ended=0;const requests=[];
- const C={token:'OLD',Date,JSON,Error,Promise,diagnostic:()=>{},organizationApiBase:()=> 'https://dev.azure.com/PNPC',serviceHttpError:(s,status)=>Error(s+': '+status),GS44Session:{beginWrite:()=>{writes++},endWrite:()=>{ended++},markAuthenticationFailure:()=>{stale++}},sdk:{getAccessToken:async()=> 'NEW'},fetch:async(url,opts)=>{requests.push(opts);return responses[Math.min(index++,responses.length-1)];}};
+ const C={token:'OLD',Date,JSON,Error,Promise,diagnostic:()=>{},organizationApiBase:()=> 'https://dev.azure.com/PNPC',serviceHttpError:(s,status)=>Error(s+': '+status),GS44Session:{beginWrite:()=>{writes++},endWrite:()=>{ended++},markAuthenticationFailure:()=>{stale++},renewAccessToken:async()=>'NEW'},sdk:{getAccessToken:async()=> 'NEW'},fetch:async(url,opts)=>{requests.push(opts);return responses[Math.min(index++,responses.length-1)];}};
  vm.createContext(C);vm.runInContext(piece,C);let result,error;try{result=await vm.runInContext('api',C)('/_apis/test',method==='GET'?{}:{method:'PATCH'});}catch(e){error=e;}
  return {result,error,stale,writes,ended,requests};}
 (async()=>{

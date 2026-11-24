@@ -57,13 +57,13 @@ const cases=[
  assert.strictEqual(category({...other,state:'Complete'}),'Closed');
  assert.strictEqual(category({...currentItem,state:'Resolved'}),'In Progress');
  console.log('PASS separate project/type maps');testCount++;
- // When a process blocks the preferred intermediate state, validateOnly must
- // skip it and choose a permitted category-completed state without writing it.
+ // A rejected native Done/Resolved transition must not be bypassed by
+ // silently completing/closing a work item instead.
  currentItem={id:9292,project:'Rules',type:'Bug',state:'Active',rev:13};activeStates=cases[1].states;display={};denied=new Set(['Resolved']);requests.length=0;
  await drop(currentItem.id,'Done','Default',cel);
- assert.strictEqual(currentItem.state,'Closed');assert.strictEqual(board(currentItem),'Done');
- assert.deepStrictEqual(requests.filter(x=>x.url.includes('validateOnly=true')).map(x=>JSON.parse(x.body)[1].value),['Resolved','Closed']);
- console.log('PASS validator skips blocked resolved state and uses allowed completed state');testCount++;
+ assert.strictEqual(currentItem.state,'Active');assert.strictEqual(board(currentItem),'In Progress');
+ assert.deepStrictEqual(requests.filter(x=>x.url.includes('validateOnly=true')).map(x=>JSON.parse(x.body)[1].value),['Resolved']);
+ console.log('PASS validator refuses to substitute Closed for a blocked Done state');testCount++;
  // Never silently move the Board when ADO rules reject ALL destination states.
  currentItem={id:9293,project:'NoTransition',type:'Task',state:'Active',rev:3};activeStates=cases[2].states;display={};denied=new Set(['Closed']);requests.length=0;
  await drop(currentItem.id,'Done','Default',cel);

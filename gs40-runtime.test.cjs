@@ -28,7 +28,7 @@ const C={console,Date,Map,Set,JSON,Promise,Error,Number,String,Math,RegExp,crypt
  DEFAULT_WORKSPACE_ID:'default',activeWorkspaceId:'w',renderWorkspacePicker:()=>{},syncWorkspaceProjects:()=>{},renderSprintPicker:()=>{},clearWorkspaceViews:()=>{},rememberContext:()=>{},
  $:id=>({addEventListener(){},value:''}),
 };
-vm.createContext(C);vm.runInContext(fs.readFileSync('src/gs43-schedules.js','utf8'),C);vm.runInContext('const gs43Today=()=>"2026-10-27";',C);vm.runInContext(executable,C);vm.runInContext(src41,C);
+vm.createContext(C);vm.runInContext(fs.readFileSync('src/gs53-order.js','utf8'),C);vm.runInContext('function gs53IsFeature(w){return GS53.feature(w)}',C);vm.runInContext(fs.readFileSync('src/gs43-schedules.js','utf8'),C);vm.runInContext('const gs43Today=()=>"2026-10-27";',C);vm.runInContext(executable,C);vm.runInContext(src41,C);
 (async()=>{
   const fetch=vm.runInContext('gs40FetchPackage',C);
   const pack=await fetch(100);

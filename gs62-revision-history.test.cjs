@@ -1,0 +1,45 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');const vm=require('node:vm');
+const src=fs.readFileSync('src/app-main.js','utf8');
+const start=src.indexOf('// v1.0.62: revision-backed historical completion.');
+const finish=src.indexOf('\nfunction reportCompletedState(w){',start);
+assert(start>0&&finish>start);
+const progress=(baseline,observed)=>{
+ const states=new Map(observed.map(w=>[w.id,w.deliveryCategory]));
+ const total=baseline.reduce((n,w)=>n+Number(w.effort||0),0);
+ const completed=baseline.reduce((n,w)=>n+(['Done','Closed'].includes(states.get(w.id))?Number(w.effort||0):0),0);
+ return {total,completed,remaining:total-completed,totalItems:baseline.length,completedItems:baseline.filter(w=>['Done','Closed'].includes(states.get(w.id))).length};
+};
+const scope={Date,Number,String,Math,Array,Map,Set,Promise,JSON,Error,reportCompletedState:w=>['Done','Closed'].includes(w.deliveryCategory||w.state),workflowCategory:(_w,s)=>({Active:'In Progress',New:'To Do',Resolved:'Done',Closed:'Closed',Reopened:'In Progress'})[s]||'Other',reportCommittedProgress:progress,reportSnapshotTimestamp:x=>x,diagnostic:()=>{},currentSprint:()=>({id:'s'})};
+vm.createContext(scope);vm.runInContext(src.slice(start,finish),scope);
+const a={id:1,effort:50,type:'User Story',state:'Resolved',deliveryCategory:'Done'},b={id:2,effort:72,type:'User Story',state:'Resolved',deliveryCategory:'Done'},c={id:3,effort:141,type:'User Story',state:'Active',deliveryCategory:'In Progress'};
+const history=new Map([[1,{complete:true,events:[{at:'2026-11-20T10:00:00.000Z',state:'New'},{at:'2026-11-21T12:00:00.000Z',state:'Resolved'}]}],[2,{complete:true,events:[{at:'2026-11-20T10:00:00.000Z',state:'Active'},{at:'2026-11-22T13:00:00.000Z',state:'Resolved'}]}]]);
+const result=scope.gs62HistoryModel([a,b,c],history,'2026-11-20','2026-12-01',progress([a,b,c],[a,b,c]));
+assert.equal(result.points[0].remaining,263);
+assert.deepEqual([...result.points].map(x=>x.remaining),[263,213,141]);
+assert.deepEqual([...result.points].map(x=>x.day),['2026-11-20','2026-11-21','2026-11-22']);
+assert.equal(result.unverified,false);
+assert.equal(a.state,'Resolved','read-only source work item');
+const reopened=new Map([[1,{complete:true,events:[{at:'2026-11-21T12:00:00.000Z',state:'Resolved'},{at:'2026-11-23T12:00:00.000Z',state:'Reopened'},{at:'2026-11-24T12:00:00.000Z',state:'Resolved'}]}],[2,history.get(2)]]);
+const r=scope.gs62HistoryModel([a,b,c],reopened,'2026-11-20','2026-12-01',progress([a,b,c],[a,b,c]));
+assert.deepEqual([...r.points].map(x=>x.remaining),[263,213,141,191,141],'reopen should return points to remaining until a new done transition');
+const missing=new Map([[1,{complete:false,reason:'No access',events:[]}],[2,history.get(2)]]);
+const m=scope.gs62HistoryModel([a,b,c],missing,'2026-11-20','2026-12-01',progress([a,b,c],[a,b,c]));
+assert(m.unknown.includes(1),'missing native history must be identified');
+assert.equal(m.unverified,true,'unverified 50-point difference must not be assigned a date');
+(async()=>{
+ const events=[];
+ const calls=[];
+ scope.api=async path=>{
+  calls.push(path);
+  if(path.includes('$skip=0'))return {value:[{fields:{'System.ChangedDate':'2026-11-20T09:00:00Z','System.State':'Active'}},{fields:{'System.ChangedDate':'2026-11-22T11:00:00Z','System.State':'Resolved'}}]};
+  throw Error('Unexpected pagination');
+ };
+ const fetched=await scope.gs62GetRevisions(1);
+ assert.equal(fetched.complete,true);
+ assert.equal(fetched.events.length,2);
+ assert.equal(calls.length,1,'single page when fewer than 200 revisions');
+ assert.match(calls[0],/api-version=7\.1/);
+ console.log('PASS v1.0.62: 263→213→141 revision-dated burndown; reopen and re-complete; missing history flagged; read-only ADO revisions');
+})().catch(e=>{console.error(e);process.exitCode=1;});

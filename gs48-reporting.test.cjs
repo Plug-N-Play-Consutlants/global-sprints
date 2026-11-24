@@ -23,12 +23,12 @@ const ctx={currentSprint:()=>current,workspaceSprints:()=>sprints,
  reportCommittedProgress:(base,observed)=>({total:3,remaining:2,completed:1,totalItems:1,completedItems:0}),
  reportDay:v=>Date.parse(v+'T12:00:00Z')/86400000,
  document:{createElementNS(){throw Error('No SVG with only a single day of history');}},Number,Array,Map,Set,Math,Date,String,JSON,Error};
-vm.createContext(ctx);vm.runInContext(excerpt('function renderVelocityBurndown(){','async function captureReportObservation('),ctx);
+vm.createContext(ctx);vm.runInContext(excerpt('function gs61BurndownPoints(', 'function reportCompletedState('),ctx);vm.runInContext(excerpt('function renderVelocityBurndown(){','async function captureReportObservation('),ctx);
 vm.runInContext('renderVelocityBurndown()',ctx);
 assert(velocityRows.length===0,'No current-only velocity bar');
 assert(empty.includes('No previous sprints available'));
 assert(empty.includes('Burndown requires more history'));
-assert.equal(burndownBars,0,'A horizontal progress bar is not burndown');
+assert.equal(burndownBars,2,'Visible current sprint and one-point observation progress bars are not falsely presented as historical velocity or burndown');
 console.log('PASS: first active sprint and one observation day show honest missing-history states, not a one-bar velocity or fake burndown');
 // Prior sprint observations are rendered, past sprints with no history are gaps,
 // and current sprint remains a separate textual status.

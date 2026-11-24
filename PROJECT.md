@@ -1,11 +1,62 @@
+## v1.0.62 ADO revision-history burndown — local corrective build, live acceptance pending
+
+- v1.0.61 reporting still showed a flat 263-point line followed by an end-of-sprint cliff because observation capture dates are not true completion dates. v1.0.62 reconstructs dated completion/reopening from bounded, read-only native work-item revisions when available and marks unverified Board-only progress distinctly; 38 local tests passed. See `RELEASE-NOTES-v1.0.62.md` and `ACCEPTANCE-v1.0.62.md`. Preserve v1.0.58 grouped movement and v1.0.59 Board scroll behaviour.
+
+> v1.0.61 sprint baseline reconstruction and stepwise observed burndown, with explicit unsaved live endpoint. Prior accepted Board behaviour preserved.
+> v1.0.61 reporting visibility correction: live sprint effort shown graphically; same-day recorded changes plotted with honest intraday labels; v1.0.59 scroll and v1.0.58 grouped movement preserved.
+
+## v1.0.59 Board scroll preservation — pending live acceptance
+
+- User reported that moving cards on long Kanban Boards jumps the viewport to the top. `renderHybridBoard` replaced the entire grid but only restored `scrollLeft`. v1.0.59 captures and restores document, containing host panel and Board scroll offsets across synchronous redraws. See `RELEASE-NOTES-v1.0.59.md`, `ACCEPTANCE-v1.0.59.md` and `gs59-board-scroll.test.cjs`. No changes to v1.0.58 accepted grouped ADO state/checklist behaviour. 35 automated test files passed; long-board acceptance in ADO still pending.
+
+## v1.0.58 grouped Board persistence corrective candidate
+
+See RELEASE-NOTES-v1.0.58.md. Live v1.0.57 logs recorded 2 grouped moves with successful native ADO PATCH operations followed by `board.package.placement_failed` and unchecked sprint checklists. v1.0.58 suspends per-member report observation writes during the package move and waits for pre-existing registry writes before beginning native transitions; preserves the requested Done/Closed Board destination and adds diagnostic detail on persistence errors. Context-only Story cards receive solid pale-yellow styling. Live acceptance pending.
+
 # PNPC Global Sprints — Agent Project Brief
 
-**Documentation baseline:** November 10, 2026 (living brief; updated through v1.0.51 implementation and pending acceptance)  
-**Current application:** v1.0.51, pre-commercial-release acceptance candidate (automated validation only)  
+**Documentation baseline:** November 18, 2026 (living brief; updated through v1.0.57 corrective build and pending acceptance)  
+**Current application:** v1.0.59, Board scroll corrective candidate (v1.0.58 group movement accepted in live workspace; v1.0.59 long-board behaviour pending live acceptance)  
 **Extension identity:** `PlugNPlayConsultants.global-sprints`  
 **Source repository folder (must not be renamed):** `PNPC-Global-Sprints-Repository`  
 **Local working directory used by product owner:** `F:\Development\Global Sprints\PNPC-Global-Sprints-Repository`  
 **Document purpose:** Persistent operating context for developers and AI coding agents: background, current state, product invariants, remaining launch validation and *post-launch* direction. This document is a specification and handoff, **not evidence that a feature is implemented or tested**. **Treat it as a mandatory, evolving project artifact: update it with every accepted change, defect, audit finding, design decision and release.** Keep the same `PROJECT.md` filename and repository location; do not replace it with scattered one-off handoffs.
+
+## v1.0.57 corrective build — Done versus Closed and grouped checklist (pending live acceptance)
+
+- User reported moving nested Stories not marking all checklist boxes; Wendy observed a Story moved to Done appearing in Closed. Corrective implementation gives explicit Board Done placement to grouped packages and saves that placement together with all included Task checks after a successful ADO group update. Unsuccessful updates never falsely mark checklist completion.
+- Native state resolution never silently falls through to Closed when a real Done/Resolved stage exists but its transition is rejected. Custom process completion categories remain authoritative for native reporting; Board placement tracks the user's explicit destination. No ADO retries or iteration/hierarchy writes.
+- `RELEASE-NOTES-v1.0.57.md`, `ACCEPTANCE-v1.0.57.md` and `gs57-done-movement.test.cjs`; 33 local tests pass. Live reproduction/acceptance still required.
+
+## v1.0.56 implemented locally — Story/PBI package Board (pending live acceptance)
+
+- Reconstruct context-only Story/PBI headers for Task-only sprint memberships from read-only ADO ancestry; only assigned direct Tasks join the nested Board package. No automatic membership, native parent-link, iteration, or ranking modifications.
+- Nested Task checkboxes are **sprint-only progress indications**, not native ADO state controls. They persist via shared organization-scoped sprint registry. All checked or native-completed Tasks show an advisory ready indicator; nothing auto-advances a parent.
+- User-initiated parent Kanban movement preflights each included parent/Task transition, then applies native ADO states in a sequential, revision-checked group; Done/Closed automatically marks included checklist boxes on success. Prevent duplicate/replayed writes; report partial failures for manual reconciliation. Non-atomic ADO operations remain a live acceptance risk.
+- Cards use deterministic, restrained project-colour accents. No Test Plans integration.
+- See `RELEASE-NOTES-v1.0.56.md`, `ACCEPTANCE-v1.0.56.md` and `gs56-story-packages.test.cjs`. All 32 automated tests pass locally; not a live-tenant signoff.
+
+## v1.0.55 implemented locally — responsive Board and coordinated renewal (pending live acceptance)
+
+- Existing fixed 230 px workflow columns replaced with responsive sizing: up to four Board columns fill the usable desktop viewport after the narrow swimlane label; additional columns remain in a horizontally navigable region. Existing Expedite swimlane remains unchanged. Resize updates widths without rewriting membership, ADO states, or manual order.
+- Safe read-only ADO requests now share a single in-flight SDK token renewal and retry once after 401/203 or a non-JSON login response. Extension-storage and identity reads use this coordinated renewal. **No mutations are automatically retried.** TF400813 root cause and licensing 403 remain open until a real timed-out ADO session is observed and accepted.
+- Local JS validation and 31 regression files pass. See `RELEASE-NOTES-v1.0.55.md`, `ACCEPTANCE-v1.0.55.md`, and `gs55-responsive-auth.test.cjs`. Live ADO and Outlook acceptance not performed.
+
+## v1.0.54 implemented locally — nested task presentation and reliability (pending live acceptance)
+
+- Kanban columns are bounded to 230 px (185 px compact), with horizontal scrolling, two-line title truncation, bold project/type labels and highlighted assignee.
+- Story/PBI/Requirement cards show an expandable direct-child list; individual child detail popups retain native ADO state and assignee editing. PM Board Settings adds `Allow Tasks as Individual Board Cards` (default OFF). Tasks with committed parents are nested rather than duplicated as top-level Kanban cards, with existing sprint membership and ADO records intact. Standalone Tasks stay visible. This is a presentation change, **not automatic import of absent descendants**.
+- ADO read-only requests can renew once after HTTP 401 or 203; initial extension-data reads also recreate the storage manager on authorization failure. No write retry, scope changes or licensing bypass.
+- Native PATCH success is distinguished from subsequent Board/report render failures using sanitized diagnostic stages. v1.0.53 logs show auth errors, recurring licensing 403 responses and post-PATCH UI errors; exact causes remain under investigation, so live acceptance is mandatory.
+- See `RELEASE-NOTES-v1.0.54.md`, `ACCEPTANCE-v1.0.54.md`, and `gs54-reliability.test.cjs`. Local build validation is not proof of live Azure DevOps or Outlook correctness.
+
+## v1.0.53 implemented locally — GitHub Issue #1 (pending live acceptance)
+
+- Work-package preview now constructs a true nested tree using ADO parent IDs, with expand/collapse, default sibling-ID ascending and optional sibling-creation-date ascending (`System.CreatedDate`). Missing ancestors are not invented. Selection and conflict/iteration warnings remain.
+- Board card order now supports numeric-ID (default), creation date, and shared manual positions. Vertical repositioning via drag persists to `sprint.cardOrder` keyed by lane and column in the organization-scoped registry. Display sort mode remains per user; ADO rank, iteration, workflow mappings and relationships are untouched by position changes.
+- Workspace **Configuration → Board Settings** now offers **Allow Features as Board Cards**, default OFF even on older workspaces; custom Feature-like work-item type names can be mapped by the PM. Feature package selection leaves Feature itself unchecked, even when ON, while allowing eligible descendants. Search queue, direct add and rollover obey the feature setting; disabling it never deletes prior sprint membership.
+- New release artifacts: `RELEASE-NOTES-v1.0.53.md`, `VALIDATION-v1.0.53.md`, `ACCEPTANCE-v1.0.53.md`, `gs53-refinement.test.cjs` and `src/gs53-order.js`. Build/test output was 29 PASS test files. **This is local validation, not proof of successful in-host drag/drop, ADO synchronization, concurrent use or Outlook acceptance.**
+- Core guardrails remain: no automatic native ADO hierarchy, stack rank or iteration writes; native state changes only through the previously authorized cross-column move path.
 
 ## v1.0.51 pending live acceptance — source-initiated rollover and startup responsiveness
 

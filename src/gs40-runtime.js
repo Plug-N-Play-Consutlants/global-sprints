@@ -56,12 +56,13 @@ function gs40AppendCardChildren(card,item){
   detail.append(heading);
   for(const kid of children){
    const line=document.createElement('div');line.className='gs41-child-line';
+   if(gs54IsTask(kid)){const check=document.createElement('input');check.type='checkbox';check.className='gs56-task-check';check.checked=gs56TaskChecked(kid.id);check.setAttribute('aria-label',`Mark Task #${kid.id} complete in sprint checklist only (no Azure DevOps change)`);check.title='Sprint checklist only · does not change Azure DevOps';check.onchange=async()=>{check.disabled=true;const ok=await gs56ToggleTaskCheck(kid.id,check.checked);if(!ok){check.checked=!check.checked;check.disabled=false;}};line.append(check);}
    const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent=`↳ #${kid.id} ${kid.title}`;
    button.onclick=()=>void openBoardItemDetail(kid);
    const state=document.createElement('small');state.textContent=`${kid.type} · ${kid.state} · ${kid.assignee||'Unassigned'}`;
    line.append(button,state);detail.append(line);
   }
-  const footer=document.createElement('small');footer.className='muted';footer.textContent='Children keep their own ADO state, assignee and Board card.';detail.append(footer);
+  const footer=document.createElement('small');footer.className='muted';footer.textContent='Checklist is sprint-only; ADO updates happen when the Story/PBI moves across workflow columns.';detail.append(footer);
   card.append(detail);
  }else if(item.parentId){
   const parent=assignedItems.find(w=>Number(w.id)===Number(item.parentId))||ancestorItems.find(w=>Number(w.id)===Number(item.parentId));

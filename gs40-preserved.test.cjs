@@ -5,8 +5,9 @@ const src=fs.readFileSync('app.js','utf8');
 // v1.0.44 intentionally updates mention lookup to reject unverified host entity IDs.
 // v1.0.46 changed destinationState to identify stale revisions; v1.0.47 changes
 // reportCompletedState to use sprint-scoped stage in new observations.
+// v1.0.54 isolates post-write render errors after successful ADO PATCH; covered by gs54 reliability tests.
 // Original workflow and Outlook implementations are still protected.
-const approvedChanges=new Set(['searchMentionIdentities','destinationState','reportCompletedState']);
+const approvedChanges=new Set(['searchMentionIdentities','destinationState','reportCompletedState','renderHybridBoard','updateWorkItemState']);
 for(const [name,expected] of Object.entries(base)){
  if(approvedChanges.has(name))continue;
  const begin=src.search(new RegExp('\\b(?:async\\s+)?function\\s+'+name+'\\('));assert(begin>=0,'missing '+name);

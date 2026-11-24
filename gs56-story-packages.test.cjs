@@ -1,0 +1,33 @@
+'use strict';
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const source=fs.readFileSync(__dirname+'/app.js','utf8');
+const segment=source.slice(source.indexOf('function gs54IsTask(w){'),source.indexOf('function gs53FeatureTypes(){'));
+assert(segment.includes('gs56MovePackage'));
+assert(source.includes('gs56BoardParents()'));
+assert(source.includes('const uniqueVisible='),'Board must display deduplicated contextual parents');
+assert(source.includes('if(!await gs56MovePackage(w,column))return'),'Dragging parent must move its package');
+assert(source.includes('gs56-project-card'),'Project accent must be present');
+assert(source.includes('gs56-task-check'),'Nested checkbox must be present in packaged runtime');
+const story={id:200,type:'User Story',project:'A',state:'Active',contextOnly:true};
+const childA={id:201,parentId:200,type:'Task',project:'A',state:'Active'};
+const childB={id:202,parentId:200,type:'Task',project:'A',state:'Active'};
+const scope={Map,Set,Number,String,Math,console,Error,assignedSelection:()=>[childA,childB],ancestorItems:[story],activeWorkspace:()=>({}),currentSprint:()=>sprint,diagnostic:(kind,details)=>events.push({kind,details}),notify:msg=>messages.push(msg),renderBoard(){},nativeTerminal:()=>false,workflowColumn:w=>w.state==='Closed'?'Closed':'In Progress',workflowCategory:(_w,s)=>s==='Closed'?'Closed':'In Progress',destinationState:async(w)=>'Closed',updateWorkItemState:async(w,state)=>{writes.push(w.id);if(failAt===w.id)return false;w.state=state;return true;},setDoneDisplay:async()=>true,saveLanes:async(fn)=>{fn(sprint);return true;}};
+const sprint={itemIds:[201,202],taskChecks:{},doneDisplayIds:{}};
+let writes=[],failAt=0,events=[],messages=[];
+vm.createContext(scope);vm.runInContext(segment,scope);
+const get=name=>vm.runInContext(name,scope);
+(async()=>{
+ const groups=get('gs56BoardParents')();assert(groups.parents.has(200));assert.strictEqual(groups.members.has(200),false);assert.strictEqual(groups.withChildren.get(200).length,2);
+ assert.strictEqual(get('gs54NestedParent')(childA).id,200);
+ assert.strictEqual(get('gs56ProjectColor')('A'),get('gs56ProjectColor')('A'));
+ assert.notStrictEqual(get('gs56ProjectColor')('A'),get('gs56ProjectColor')('B'));
+ assert(await get('gs56ToggleTaskCheck')(201,true));assert.deepStrictEqual(writes,[],'Checklist must never issue ADO write');assert.strictEqual(sprint.taskChecks['201'],true);
+ assert.strictEqual(get('gs56Ready')(story),false);await get('gs56ToggleTaskCheck')(202,true);assert.strictEqual(get('gs56Ready')(story),true);
+ sprint.taskChecks={};const ok=await get('gs56MovePackage')(story,'Done');assert(ok);assert.deepStrictEqual(writes,[200,201,202]);assert.strictEqual(sprint.taskChecks['201'],true);assert.strictEqual(sprint.taskChecks['202'],true);
+ // preflight must complete before any native writes
+ writes=[];story.state='Active';childA.state='Active';childB.state='Active';scope.destinationState=async w=>{if(w.id===202)throw Error('preflight blocked');return 'Closed';};
+ assert.strictEqual(await get('gs56MovePackage')(story,'Done'),false);assert.deepStrictEqual(writes,[]);
+ scope.destinationState=async()=> 'Closed';failAt=201;messages=[];writes=[];
+ assert.strictEqual(await get('gs56MovePackage')(story,'Done'),false);assert.deepStrictEqual(writes,[200,201]);assert(messages.some(x=>x.includes('partially updated')));
+ console.log('PASS v1.0.56: context-only parents, local checks, readiness, group state changes, preflight and partial failure');
+})().catch(err=>{console.error(err);process.exitCode=1;});

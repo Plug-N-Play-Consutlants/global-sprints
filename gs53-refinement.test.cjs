@@ -1,0 +1,41 @@
+'use strict';
+const assert=require('node:assert/strict');const fs=require('fs');
+const GS53=require('./src/gs53-order.js');
+const w=(id,parentId=null,createdDate='2026-01-01',type='Task')=>({id,parentId,createdDate,type});
+const items=[w(14,3,'2026-01-05','Task'),w(3,10,'2026-01-04','User Story'),w(17,8,'2026-01-03'),w(10,null,'2026-01-02','Feature'),w(8,10,'2026-01-06','User Story'),w(11,3,'2026-01-07'),w(5,999,'2026-01-01')];
+let tree=GS53.tree(items,'id');assert.deepEqual(tree.roots.map(x=>x.id),[5,10]);assert.deepEqual(tree.children.get(10).map(x=>x.id),[3,8]);assert.deepEqual(tree.children.get(3).map(x=>x.id),[11,14]);assert.deepEqual(tree.children.get(8).map(x=>x.id),[17]);
+tree=GS53.tree(items,'created');assert.deepEqual(tree.children.get(10).map(x=>x.id),[3,8]);assert.deepEqual(tree.children.get(3).map(x=>x.id),[14,11]);
+assert.deepEqual(GS53.sortLane([w(8),w(3),w(12)],'id').map(x=>x.id),[3,8,12]);
+assert.deepEqual(GS53.sortLane([w(8),w(3),w(12)],'manual',[12,8]).map(x=>x.id),[12,8,3]);
+assert.deepEqual(GS53.place([3,8,12],12,3,true),[12,3,8]);assert.deepEqual(GS53.place([3,8,12],3,null,false),[8,12,3]);
+assert.equal(GS53.feature(w(5,null,'','Feature')),true);assert.equal(GS53.feature(w(5,null,'','User Story')),false);assert.equal(GS53.feature(w(5,null,'','Portfolio Feature'),['Portfolio Feature']),true);
+const app=fs.readFileSync('src/app-main.js','utf8'),preview=fs.readFileSync('src/gs41-runtime.js','utf8'),html=fs.readFileSync('index.html','utf8');
+assert.match(app,/target\.cardOrder\[key\]=ids/);assert.match(app,/refreshSharedRegistryForExecution/);assert.match(app,/gs53SortedCards\(cards,targetLane,column\)/);assert.match(app,/GS53\.place\(ordered,itemId,anchorId,before\)/);
+assert.match(app,/boardSort:\$\('boardSort'\)\.value/);assert.match(app,/featureCardTypes=types/);assert.match(app,/allowFeatureCards=allow/);assert.match(app,/const pack=await gs40FetchPackage\(Number\(id\)\)/);
+assert.match(app,/createdDate:f\['System.CreatedDate'\]/);assert.match(app,/skippedNativeIterations\+\+/);
+assert.match(preview,/GS53\.tree\(pack\.items,sorter\.value\)/);assert.match(preview,/!feature&&!otherIteration/);assert.match(preview,/Feature cards are disabled/);
+assert.match(html,/id="boardSort"/);assert.match(html,/id="gs53AllowFeatures"/);assert.match(html,/id="gs53SaveFeatureSettings"/);
+console.log('PASS: v1.0.53 hierarchy, sorting, manual positions, feature policy, source wiring');
+// Feature policy is workspace-scoped and defaults OFF for a legacy workspace.
+const vm=require('node:vm'),context={Map,Set,Number,String,Date,JSON,Promise,Error,console};
+const workspace={id:'workspace',projectIds:['p']};const sprint={id:'sprint',workspaceId:'workspace',name:'Sprint',itemIds:[]};
+Object.assign(context,{registry:{workspaces:[workspace],sprints:[sprint]},projects:[{id:'p',name:'Project A'}],workspaceProjectIds:()=>['p'],currentSprint:()=>sprint,activeWorkspace:()=>workspace,bulkBusy:false,
+ browserItems:[],browserSelection:new Set(),persist:async apply=>{apply(context.registry);return true;},loadAssignedItems:async()=>{},renderBrowser:()=>{},renderBacklog:()=>{},renderSuggestions:()=>{},renderBoard:()=>{},updateBulkToolbar:()=>{},diagnostic:()=>{}});
+vm.createContext(context);vm.runInContext(fs.readFileSync('src/gs53-order.js','utf8'),context);vm.runInContext('function gs53IsFeature(w){return GS53.feature(w,activeWorkspace().featureCardTypes||[])}',context);vm.runInContext(fs.readFileSync('src/gs41-runtime.js','utf8'),context);
+const featurePack={items:[w(200,null,'2026-01-01','Feature'),w(201,200,'2026-01-03','User Story'),w(202,201,'2026-01-05','Task')].map(item=>({...item,project:'Project A',iterationPath:'Project A\\Iteration'}))};
+const plan=()=>vm.runInContext('gs41SelectionPlan',context)(featurePack,sprint);
+assert.deepEqual(plan().map(row=>row.selected),[false,true,true]);assert.deepEqual(plan().map(row=>row.selectable),[false,true,true]);
+workspace.allowFeatureCards=true;assert.deepEqual(plan().map(row=>row.selected),[false,true,true]);assert.equal(plan()[0].selectable,true);
+workspace.allowFeatureCards=false;
+(async()=>{
+ await assert.rejects(vm.runInContext('gs41CommitWorkPackage',context)(featurePack,[200],sprint.id),/eligible|disabled/);
+ assert.deepEqual(Array.from(sprint.itemIds),[]);
+ await vm.runInContext('gs41CommitWorkPackage',context)(featurePack,[201,202],sprint.id);
+ assert.deepEqual(Array.from(sprint.itemIds),[201,202]);
+ workspace.allowFeatureCards=true;
+ await vm.runInContext('gs41CommitWorkPackage',context)(featurePack,[200],sprint.id);
+ assert.deepEqual(Array.from(sprint.itemIds),[201,202,200]);
+ workspace.allowFeatureCards=false;assert.deepEqual(Array.from(sprint.itemIds),[201,202,200], 'turning off cannot delete an existing Feature membership');
+ workspace.featureCardTypes=['Capability'];assert.equal(GS53.feature(w(301,null,'','Capability'),workspace.featureCardTypes),true);
+ console.log('PASS: legacy default OFF, explicit Feature opt-in, children import, no removal, custom feature types');
+})().catch(error=>{console.error(error);process.exitCode=1});

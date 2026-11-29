@@ -1,3 +1,8 @@
+## Next corrective candidate — nested checklist expansion
+
+- Reported live: checking a nested Task collapses its Story/PBI checklist. Source correction captures expanded parent work-item IDs immediately before a Kanban redraw, scoped to the selected sprint, and restores them on replacement cards. Newly rendered cards remain collapsed by default; explicitly collapsed lists stay closed. Sprint-only Task checks, native ADO transitions, effort and reporting are unchanged.
+- Regression: `gs64-checklist-expansion.test.cjs`. Source branch only; full build and live acceptance remain pending. The release version has not yet been advanced.
+
 ## v1.0.62 ADO revision-history burndown — local corrective build, live acceptance pending
 
 - v1.0.61 reporting still showed a flat 263-point line followed by an end-of-sprint cliff because observation capture dates are not true completion dates. v1.0.62 reconstructs dated completion/reopening from bounded, read-only native work-item revisions when available and marks unverified Board-only progress distinctly; 38 local tests passed. See `RELEASE-NOTES-v1.0.62.md` and `ACCEPTANCE-v1.0.62.md`. Preserve v1.0.58 grouped movement and v1.0.59 Board scroll behaviour.

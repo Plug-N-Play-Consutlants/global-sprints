@@ -2071,7 +2071,7 @@ async function openBoardItemDetail(w){
  if(!changes.length){feedback.textContent='No changes to save.';return;}save.disabled=true;try{const result=await api(`/_apis/wit/workitems/${w.id}?api-version=7.1`,{method:'PATCH',headers:{'Content-Type':'application/json-patch+json'},body:JSON.stringify([{op:'test',path:'/rev',value:w.rev},...changes])});const fresh=normalizeItem(result);for(const item of [w,...items,...assignedItems,...ancestorItems])if(Number(item.id)===Number(w.id))Object.assign(item,fresh);if(changes.some(change=>change.path==='/fields/System.State')&&currentSprint()?.doneDisplayIds?.[w.id]!==undefined)await setDoneDisplay(w,null);renderBoard();renderSprintHealth();renderTimeline();void autoReportObservation(currentSprint(),reportWork());feedback.textContent='Saved to Azure DevOps.';gs44Dirty=!!comment.value.trim();heading.querySelector('h2').textContent=fresh.title;selectedAssignee=null;assignee.value=fresh.assigneeIdentity|| (fresh.assignee==='Unassigned'?'':fresh.assignee);clearAssigneeResults();}catch(e){feedback.textContent='Save failed: '+e.message;}finally{save.disabled=false;}};
 }
 
-function workItemCard(w){
+function workItemCard(w, nestedExpanded=false){
  const card=document.createElement('div');card.dataset.workId=String(w.id);card.className='ticket hybrid-ticket'+(w.contextOnly||(isPlanningContextType(w)&&!gs53IsFeature(w))?' context-item':'');if(w.project){card.classList.add('gs56-project-card');card.style.setProperty('--gs56-project-color',gs56ProjectColor(w.project));}
  const heading=document.createElement('div');heading.className='hybrid-title';const detailsButton=document.createElement('button');detailsButton.type='button';detailsButton.className='gs-board-detail-trigger';detailsButton.textContent=`#${w.id} · ${w.title}`;detailsButton.setAttribute('aria-label',`View work item #${w.id} details`);detailsButton.title=`#${w.id} · ${w.title}`;detailsButton.onclick=()=>openBoardItemDetail(w);heading.append(detailsButton);
  const meta=document.createElement('div');meta.className='gs54-card-meta';
@@ -2105,10 +2105,10 @@ function workItemCard(w){
  const stateLabel=document.createElement('label');stateLabel.textContent='ADO state';stateLabel.append(state);
  if($('boardMode').value==='kanban')controls.append(laneLabel);controls.append(stateLabel);card.append(blockerLabel,controls);gs40AppendCardChildren(card,w);
  // Preserve authoritative child state/assignee; their detail popup is independently editable.
- // Collapse the nested package by default on Kanban to keep each Story/PBI card compact.
+ // New cards start collapsed; a Board redraw restores the user's existing expansion.
  if($('boardMode').value==='kanban'&&gs54IsStory(w)){
   const nested=card.querySelector('.gs40-child-summary');
-  if(nested){nested.open=false;nested.classList.add('gs54-nested-tasks');
+  if(nested){nested.open=nestedExpanded;nested.classList.add('gs54-nested-tasks');
    const count=nested.querySelector('summary');if(count)count.textContent=`Tasks and children · ${nested.querySelectorAll('.gs41-child-line').length} · expand to manage`;
    const footer=nested.querySelector('small.muted');if(footer)footer.textContent='Checklist does not change ADO. Moving this Story card updates the parent and included Tasks.';
   }
@@ -2230,8 +2230,13 @@ function gs59CaptureBoardScroll(board){
   if(win&&typeof win.scrollTo==='function'&&x!==null&&y!==null){try{win.scrollTo({left:x,top:y,behavior:'instant'});}catch{try{win.scrollTo(x,y);}catch{}}}
  };
 }
+function gs64ExpandedChecklistIds(board,sprintId){
+ if(board.dataset.gs64Sprint!==sprintId)return new Set();
+ return new Set(Array.from(board.querySelectorAll('[data-work-id]'),card=>card.querySelector('.gs54-nested-tasks')?.open?card.dataset.workId:null).filter(id=>id!==null));
+}
 function renderHybridBoard(){
- const board=$('board');const restoreViewport=gs59CaptureBoardScroll(board);const previousScroll=board.scrollLeft;board.replaceChildren();
+ const board=$('board');const restoreViewport=gs59CaptureBoardScroll(board);const previousScroll=board.scrollLeft;
+ const sprintId=String(currentSprint()?.id??'');const expandedChecklists=gs64ExpandedChecklistIds(board,sprintId);board.dataset.gs64Sprint=sprintId;board.replaceChildren();
  const selected=assignedSelection(),groups=gs56BoardParents();
  const visible=[...selected,...[...groups.withChildren.keys()].map(id=>groups.parents.get(id)).filter(w=>w&&!groups.members.has(Number(w.id)))].filter(w=>!isRemoved(w)&&(gs53CanBoardCard(w)||(gs54IsStory(w)&&groups.withChildren.has(Number(w.id))))&&(!gs54IsTask(w)||gs54AllowIndividualTasks()||!gs56BoardParent(w,groups)));
  const uniqueVisible=[...new Map(visible.map(w=>[Number(w.id),w])).values()];
@@ -2255,7 +2260,7 @@ function renderHybridBoard(){
     cell.setAttribute('aria-label',`${lane}, ${column}`);
     const targetLane=verticalLanes().includes(column)?column:lane;
     const cards=uniqueVisible.filter(w=>verticalLanes().includes(column)?(lane==='Default'&&laneFor(w.id)===column):(laneFor(w.id)===lane&&boardColumn(w)===column));
-    for(const w of gs53SortedCards(cards,targetLane,column)){const card=workItemCard(w);card.dataset.gs53Lane=targetLane;card.dataset.gs53Column=column;
+    for(const w of gs53SortedCards(cards,targetLane,column)){const card=workItemCard(w,expandedChecklists.has(String(w.id)));card.dataset.gs53Lane=targetLane;card.dataset.gs53Column=column;
      card.addEventListener('dragover',e=>{e.preventDefault();e.stopPropagation();card.classList.add('gs53-drop-target');});
      card.addEventListener('dragleave',()=>card.classList.remove('gs53-drop-target'));
      card.addEventListener('drop',async e=>{e.preventDefault();e.stopPropagation();card.classList.remove('gs53-drop-target');

@@ -66,6 +66,7 @@ async function gs41OpenPackagePreview(rootId){
  try{
   const pack=await gs40FetchPackage(rootId);
   if(!pack.items.length)return notify('No accessible work items found for this package.',true);
+  if(pack.items.length===1&&!pack.excluded){notify('No nested work package found. Queue this work item directly.');return;}
   const plan=gs41SelectionPlan(pack,sprint);
   const dialog=document.createElement('dialog');dialogNode=dialog;dialog.className='gs41-package-dialog';
   dialog.setAttribute('aria-label','Review work package');

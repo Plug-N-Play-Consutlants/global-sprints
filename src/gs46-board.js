@@ -33,7 +33,7 @@ const GS46Board=(()=>{
     const before=[...(selectedBefore?.itemIds||[])].map(Number).sort((a,b)=>a-b).join(',');
     // Registry-only changes (for example another PM accepting a Done card)
     // must redraw even when ADO work-item revisions are unchanged.
-    const presentationOf=sp=>JSON.stringify({doneDisplayIds:sp?.doneDisplayIds||{},itemLanes:sp?.itemLanes||{},blockedItems:sp?.blockedItems||{},customLanes:sp?.customLanes||[],laneMappings:sp?.laneMappings||{}});
+    const presentationOf=sp=>JSON.stringify({boardExcludedIds:sp?.boardExcludedIds||[],doneDisplayIds:sp?.doneDisplayIds||{},itemLanes:sp?.itemLanes||{},blockedItems:sp?.blockedItems||{},customLanes:sp?.customLanes||[],laneMappings:sp?.laneMappings||{}});
     const presentationBefore=presentationOf(selectedBefore);
     await refreshSharedRegistryForExecution();
     if(!registry.sprints.some(x=>x.id===sprintId)||currentSprint()?.id!==sprintId){

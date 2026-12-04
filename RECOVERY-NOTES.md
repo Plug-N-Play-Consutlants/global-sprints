@@ -1,23 +1,7 @@
-# Global Sprints v1.0.29 reconstructed package
+# Source recovery and release handoff
 
-This directory is a reconstruction of the **deployable contents** of the supplied v1.0.27 VSIX, patched to v1.0.29. It is **not** the original complete Git development repository. Original build scripts, tests, package metadata and source history were not present in the supplied VSIX and cannot be faithfully recovered from it.
+The user supplied `PlugNPlayConsultants.global-sprints-1.0.64(1).vsix`. It contains the actual v1.0.64 bundled JavaScript, UI and all deployment assets. The older accessible GitHub baseline is not used to build this release. No GitHub updates were made during recovery.
 
-## Changes
-- Workflow classification prioritizes project/work-item-type state metadata. Native `completed` category is terminal; Completed no longer universally counts as awaiting validation. Done and resolved remain validation-pending where a terminal state is configured.
-- Board drag/drop determines destination states from actual available states and delegates final transition enforcement to Azure DevOps. Rejected updates do not change local work item state.
-- Search and backlog share a queued multi-selection, which survives a new backlog browse and changing the search query. Supports individual queued assignment, all queued assignment and removal.
-- The work item refresh control is named Refresh Available Items.
+Source was recovered by splitting the generated runtime block at its existing module headers and removing only the generated wrapper. Recombining the recovered modules before edits reproduced the original bundled JavaScript exactly. The v1.0.65 bundle differs only in the nested checklist redraw handling and version markers. Five of the nine VSIX entries are byte-for-byte identical to the baseline; four are changed (app.js, index.html, and the two manifests). All other release assets are unchanged.
 
-## Validation scope
-JavaScript syntax, VSIX ZIP integrity, XML/JSON parse, manifest alignment and isolated static checks are possible here. Actual Azure DevOps and Microsoft 365 behavior must be acceptance-tested in the connected organization. No attempt has been made to assert live acceptance.
-
-## Provenance
-Original package: `Global-Sprints-v1.0.27(1).vsix` supplied in this conversation. `app.js` and `index.html` are the application's **packaged JavaScript/HTML**, not recovered TypeScript sources. `patch.py` used during reconstruction is not the original project's build system.
-
-## v1.0.29 acceptance refinements
-- Clicking a suggested search result now adds the ticket to the queue immediately; there is no second Queue action. Search context and nearby ticket results remain in place.
-- A native Done state classified as terminal in Azure DevOps remains in the Done Board column across reloads unless explicitly moved, while Sprint Health still treats it as terminal.
-- Moving a terminal native Done card to Completed attempts a distinct native Closed state if available; otherwise it stores a Board-only display choice and leaves Azure DevOps unchanged.
-- Queued item and bulk buttons use Add to board terminology.
-
-Automated checks validate packaging and static functional invariants, not live Azure DevOps transitions.
+Repository-only material such as the original PROJECT.md, historical acceptance records and the historical test suite is not included in the supplied VSIX. This recovered source ZIP includes a source-first builder, the focused new regression test, release notes, acceptance instructions and package provenance. Preserve and merge original project documents and tests from the existing authoritative repository. Do not overwrite the existing repository wholesale with this recovery snapshot.

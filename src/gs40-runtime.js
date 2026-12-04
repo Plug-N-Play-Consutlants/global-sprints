@@ -18,7 +18,7 @@ async function gs40EnrichBrowseParents(found,sequence){
    const records=await Promise.allSettled(batch.map(id=>api(`/_apis/wit/workitems/${id}?$expand=Relations&api-version=7.1`)));
    if(sequence!==browserSequence)return found;
    for(const r of records){if(r.status!=='fulfilled')continue;
-    const item=normalizeItem(r.value);if(!permitted.has(item.project)||byId.has(Number(item.id)))continue;
+    gs66RecordHierarchy(r.value,true);const item=normalizeItem(r.value);if(!permitted.has(item.project)||byId.has(Number(item.id)))continue;
     item.parentId=GS40Core.relationIds(r.value,'System.LinkTypes.Hierarchy-Reverse')[0]||null;
     item.contextOnly=true;byId.set(Number(item.id),item);next.push(item);recovered++;
    }
@@ -35,10 +35,11 @@ async function gs40FetchPackage(rootId){
   if(resolved.size>=gs40PackageLimit)throw Error('Work package exceeds 150 work items. Narrow the selection before adding it.');
   const node=stack.shift();if(visited.has(node.id))continue;visited.add(node.id);
   const source=await api(`/_apis/wit/workitems/${node.id}?$expand=Relations&api-version=7.1`);
-  const item=normalizeItem(source);item.parentId=node.parentId??GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Reverse')[0]??null;
+  gs66RecordHierarchy(source,true);const item=normalizeItem(source);item.parentId=node.parentId??GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Reverse')[0]??null;
   if(!allowedProjects.has(item.project)){excluded++;continue;}
   resolved.set(item.id,item);
-  if(node.depth<12)for(const childId of GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Forward')){
+  const childIds=GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Forward');if(node.depth>=12&&childIds.length)throw Error('Work package exceeds the safe hierarchy depth. Narrow the selection.');
+  for(const childId of childIds){
    if(!visited.has(childId))stack.push({id:childId,parentId:item.id,depth:node.depth+1});
   }
  }

@@ -6,7 +6,8 @@
     "vso.extension.data",
     "vso.extension.data_write",
     "vso.graph",
-    "vso.identity"
+    "vso.identity",
+    "vso.profile"
   ],
   "contributions": [
     {
@@ -36,5 +37,5 @@
     }
   ],
   "contributionTypes": [],
-  "version": "1.0.63"
+  "version": "1.0.71"
 }

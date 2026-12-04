@@ -1,0 +1,5 @@
+PASS: actual Board/card/checklist render path; consecutive check/uncheck; multiple expanded cards; manual collapse during save; failed save rollback; sprint isolation; scroll; ready indicator. Mock DOM and registry only.
+PASS: v1.0.65 source-first build; 1 focused regression test file(s); 9 verified VSIX entries; 297139 bytes
+PASS: exact recovery and intended-delta comparison against uploaded v1.0.64.
+PASS: only four package entries changed (application and three version-aligned assets); five other entries byte-identical.
+NOT RUN: full historical regression suite and live ADO/Outlook acceptance.

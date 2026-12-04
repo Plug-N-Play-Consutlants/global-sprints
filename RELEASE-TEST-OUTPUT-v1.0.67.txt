@@ -1,0 +1,35 @@
+PASS: actual Board/card/checklist render path; consecutive check/uncheck; multiple expanded cards; manual collapse during save; failed save rollback; sprint isolation; scroll; ready indicator. Mock DOM and registry only.
+PASS: legacy migration preserves all logical data and separate preferences
+PASS: idempotent restart and no-op save do not republish
+PASS: storage diagnostics, category counts, inventory and redaction
+PASS: exact 5,244,928-byte migration, Unicode, 135 sprints and 170 snapshots without truncation
+PASS: post-migration growth beyond former ceiling and append reuses existing partitions
+PASS: interrupted partition staging leaves legacy intact and resumes
+PASS: interruption after verified guard but before pointer commit resumes safely
+PASS: read-back corruption blocks migration and preserves original registry
+PASS: concurrent migration publishes a single generation
+PASS: simultaneous saves enforce ETag CAS and preserve history
+PASS: partial partition write failure cannot expose an incomplete generation
+PASS: ambiguous successful publication is discovered by read, not blindly replayed
+PASS: maintenance rollback is CAS-protected, retains displaced changes, original and journal
+PASS: stale 1.0.65 ETag rejected; refreshed old workspace hydration fails before mutation
+PASS: unexpected legacy mutation fails closed and journal provides confirmed recovery evidence
+PASS: missing pointer does not create empty registry; recovery journal survives
+PASS: missing active partition fails closed; no reset or empty data
+PASS: new organization initializes an empty verified v2 registry
+PASS: v1.0.67 TF1590005 SDK error shapes initialize absent documents without discarding legacy data
+PASS: newly created partition read-back retries once visible; no mutation replay
+PASS: authorization failure is never interpreted as document absence
+PASS: TF1590005 on active partition remains fatal; committed pointer unchanged
+PASS: unrelated service failure leaves legacy data untouched
+PASS: 23 storage regression scenarios
+PASS: bounded host placeholder identity polling and fail-closed startup
+PASS: all configured team projects merged by ID, alphabetized, current outsider retained, excluded project omitted, local filtering
+PASS: project membership caching and partial failure fallback
+PASS: team paging retains later-page members
+PASS: standalone hides preview; verified nested item opens existing explicit package review
+PASS: unknown hierarchy explicitly verified; standalone and failure never open preview or assume descendants
+PASS: changed revision invalidates cached evidence; actual visible child establishes hierarchy
+PASS: modal on-open population, unassign, native assignment and remote search wiring; observation retention and diagnostic export wiring
+PASS: 8 UI/authentication regression scenarios
+PASS: v1.0.67 source-first build; 3 focused regression test file(s); 9 verified VSIX entries; 306719 bytes

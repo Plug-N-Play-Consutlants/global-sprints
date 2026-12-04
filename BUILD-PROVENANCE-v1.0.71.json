@@ -1,0 +1,18 @@
+{
+  "baseline": "1.0.70",
+  "baseline_source_archive": "PNPC-Global-Sprints-Repository-v1.0.70.zip",
+  "baseline_source_sha256": "00762201b69bac41fb2b859b23370041d431246dc2216a19645638d0c3a6026f",
+  "release": "1.0.71",
+  "vsix_sha256": "ed1f70653e890bd28b916f2be7c034e899a82f02c6ab43e5a8f70c0ea7c528c3",
+  "members": {
+    "extension.vsomanifest": "e8e1f2cf6f61528a9c2df025b0b1454c52d812886d64b6aaa72c8d3a24c38937",
+    "[Content_Types].xml": "ab19738eb0d233f2d5fd9ee8e2b589571a8ee233b1e0a722c5f319a5aae092c1",
+    "extension.vsixmanifest": "2ca8a0279b76a975eddeb120366553f1a117244a13bd43a2660ca89145efab65",
+    "gs40-core.js": "6406fe3fae4f2e3173981df0370f35d62fa1aee4b8c23ce81557214006582ba0",
+    "app.js": "8fab3f8518b1f4515f430b2b1388191c036b6e7a715bd67f95bf4bb939bca545",
+    "index.html": "e74a7ae97c678f39578f959b15f548695964a8680392083c2d74e82f12bd05c0",
+    "vendor/msal-browser.min.js": "9b400b37fdf20d3bf0f3f02df0371bd489ff990ab3921c5b9fb3accab2724673",
+    "vendor/SDK.min.js": "4a07a51f11844f6a1ace55b49b88047631392b948ed7c80c83b1c991310c7f4d",
+    "images/icon.png": "78385a59c312b63710218f856acd37eab1a032a07b0f631c627263a835bc4d61"
+  }
+}

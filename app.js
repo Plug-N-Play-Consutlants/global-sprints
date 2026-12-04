@@ -537,8 +537,19 @@ function gs50ScheduleRemoteContext(){
 function gs54IsTask(w){return /^(task|sub-task|subtask)$/i.test(String(w?.type||'').trim());}
 function gs54IsStory(w){return /^(user story|product backlog item|requirement)$/i.test(String(w?.type||'').trim());}
 function gs54AllowIndividualTasks(){return activeWorkspace()?.allowIndividualTaskCards===true;}
+// Explicit uncommit must win over subsequently hydrated ADO context. A small
+// sprint-owned ID list is sufficient; committed membership always wins on re-add.
+function gs70BoardContextAllowed(w,sprint=currentSprint()){
+ const id=Number(w.id);return (sprint?.itemIds||[]).some(x=>Number(x)===id)||!(sprint?.boardExcludedIds||[]).some(x=>Number(x)===id);
+}
+function gs70PruneBoardExclusions(reg){
+ for(const sp of reg.sprints||[]){if(!Array.isArray(sp.boardExcludedIds))continue;
+  const members=new Set((sp.itemIds||[]).map(Number));const remaining=[...new Set(sp.boardExcludedIds.map(Number))].filter(id=>Number.isSafeInteger(id)&&!members.has(id));
+  if(remaining.length)sp.boardExcludedIds=remaining;else delete sp.boardExcludedIds;
+ }
+}
 function gs56BoardParents(){
- const assigned=assignedSelection(),parents=new Map([...ancestorItems,...assigned].filter(gs54IsStory).map(w=>[Number(w.id),w]));
+ const assigned=assignedSelection(),sprint=currentSprint(),parents=new Map([...ancestorItems.filter(w=>gs70BoardContextAllowed(w,sprint)),...assigned].filter(gs54IsStory).map(w=>[Number(w.id),w]));
  const members=new Set(assigned.map(w=>Number(w.id)));
  const withChildren=new Map();for(const w of assigned){if(!gs54IsTask(w))continue;const parent=parents.get(Number(w.parentId));if(parent&&Number(parent.id)!==Number(w.id)){if(!withChildren.has(Number(parent.id)))withChildren.set(Number(parent.id),[]);withChildren.get(Number(parent.id)).push(w);}}
  return {parents,members,withChildren};
@@ -688,7 +699,7 @@ async function browseBacklog(){
   for(let i=0;i<ids.length;i+=100){
    const result=await api('/_apis/wit/workitemsbatch?api-version=7.1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids.slice(i,i+100),$expand:'Relations',errorPolicy:'Omit'})});
    for(const x of result.value||[]){
-    const item=normalizeItem(x);
+    const item=normalizeItem(x);gs66RecordHierarchy(x,true);
     const parent=(x.relations||[]).find(r=>r.rel==='System.LinkTypes.Hierarchy-Reverse');
     const match=parent?.url?.match(/\/(\d+)(?:\?.*)?$/);
     item.parentId=match?Number(match[1]):null;
@@ -722,18 +733,10 @@ function renderBrowser(){
   title.append(a,document.createTextNode(` ${item.title} `));
   const meta=document.createElement('span');meta.className='muted';meta.textContent=`${item.type} · ${item.state}`;
   const btn=document.createElement('button');btn.className='secondary';
-  const included=!!sprint?.itemIds.some(id=>Number(id)===Number(item.id));btn.textContent=included?'Already on sprint':browserSelection.has(item.id)?'Remove from queue':'Queue item';btn.disabled=!sprint||included||bulkBusy;
+  const included=!!sprint?.itemIds.some(id=>Number(id)===Number(item.id));btn.textContent=included?'Already on sprint':browserSelection.has(item.id)?'Remove from queue':gs53IsFeature(item)?'Queue feature':gs66HierarchyState(item,browserItems)==='standalone'?'Queue item':'Queue item only';btn.disabled=!sprint||included||bulkBusy;
   btn.onclick=()=>{if(browserSelection.has(item.id))gs52UnqueueWork(item.id);else gs52QueueWork(item);gs52RefreshQueue();};
   row.append(checkbox,title,meta,btn);
-  if(!GS40Core.isTask(item)){
-   const group=document.createElement('button');group.type='button';group.className='secondary';
-   const visibleChildren=browserItems.filter(x=>Number(x.parentId)===Number(item.id)).length;
-   group.textContent=visibleChildren?`Preview package (${visibleChildren}+ related)`:'Preview work package';
-   group.title='Resolve actual Azure DevOps child links, then add this work item and eligible descendants in one operation';
-   group.disabled=!sprint||bulkBusy;
-   group.onclick=()=>void gs40AddWorkPackage(item.id);
-   row.append(group);
-  }
+  const packageControl=gs66PackageControl(item,!sprint||bulkBusy,browserItems);if(packageControl)row.append(packageControl);
   return row;
  };
  const build=(item,depth,seen)=>{
@@ -776,6 +779,7 @@ async function bulkAssign(add,onlyIds=null){
     const pack=await gs40FetchPackage(Number(id));
     const root=pack.items[0];
     const eligible=pack.items.filter(w=>{
+     if(pack.items.length===1&&!pack.excluded&&gs53IsFeature(w)&&gs41FeatureEnabled())return isAvailableForPlanning(w);
      if(gs53IsFeature(w)||/^epic$/i.test(w.type||'')||!isAvailableForPlanning(w))return false;
      // Preserve Preview Package's explicit consent for a different native iteration.
      if(root.iterationPath&&w.iterationPath&&root.iterationPath!==w.iterationPath){skippedNativeIterations++;return false;}
@@ -792,7 +796,7 @@ async function bulkAssign(add,onlyIds=null){
   const ok=await persist(r=>{
    const target=r.sprints.find(x=>x.id===sprint.id);
    if(!target)throw Error('Selected sprint is no longer available.');
-   target.itemIds=add?[...new Set([...target.itemIds,...changed])]:target.itemIds.filter(id=>!selected.has(id));
+   if(add)target.itemIds=[...new Set([...target.itemIds.map(Number),...changed])];else gs69RemoveMembership(target,changed,changed);
   });
   if(ok){for(const id of ids)gs52UnqueueWork(id);await loadAssignedItems();renderBacklog();renderSuggestions();renderBoard();notify(`${changed.length} work item(s) ${add?'added to':'removed from'} the sprint.${add&&skippedNativeIterations?' '+skippedNativeIterations+' descendant(s) in other native ADO iterations were not automatically added; use Preview Package to include them explicitly.':''}`);}
  }catch(e){notify('Unable to update selected work items: '+e.message,true);}
@@ -813,8 +817,11 @@ async function init(){const gs51StartupAt=performance.now();try{
  const startupNavigationGeneration=navigationGeneration;
  const startupTab=readStartupTab();
  requestedTab=startupTab||'board';
-  sdk=sdkModule;
+  sdk=sdkModule;diagnostic('startup.sdk_begin',{});
   await Promise.race([Promise.resolve(sdk.init({loaded:false,applyTheme:true})).then(()=>sdk.ready()),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Azure DevOps extension SDK did not become ready within 15 seconds. Check the extension host and reload.')),15000))]);context=sdk.getHost();
+  diagnostic('startup.sdk_ready',{success:true});
+  try{await gs66HostIdentity(sdk);}catch(e){diagnostic('startup.placeholder_identity',{authRetry:true},'error');throw e;}
+  diagnostic('startup.host_identity_ready',{success:true});
   const installedVersion=String(sdk.getExtensionContext()?.version||'');
   const versionLabel=$('gsHeaderVersion');
   if(versionLabel){versionLabel.textContent='v'+DIAG_VERSION;versionLabel.title='Loaded application: '+DIAG_VERSION+'; installed extension: '+(installedVersion||'unavailable');}
@@ -827,17 +834,17 @@ async function init(){const gs51StartupAt=performance.now();try{
   sdk.notifyLoadSucceeded();notify('Connecting to organization data…');
   // Session recovery is independent of Azure DevOps data initialization.
   void m365RestoreSession();
-  token=await sdk.getAccessToken();if(!token)throw Error('Azure DevOps did not provide an access token.');roomRestoreVerified();renderRoomStatus();void checkRoom('entitlement');
-  const service=await sdk.getService('ms.vss-features.extension-data-service');storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
+  token=await GS44Session.renewAccessToken(sdk);if(!token)throw Error('Azure DevOps did not provide an access token.');diagnostic('startup.token_ready',{success:true});roomRestoreVerified();renderRoomStatus();void checkRoom('entitlement');
+  const service=await sdk.getService('ms.vss-features.extension-data-service');storage=GS66Storage.wrap(await service.getExtensionDataManager(sdk.getExtensionContext().id,token));
   try{registry=await storage.getDocument(COLLECTION,ROOT);}catch(e){
    if(e.status===401||e.status===203||/TF400813|not authorized|unauthorized/i.test(String(e.message||''))){
     diagnostic('startup.storage_auth_retry',{status:Number(e.status)||0,authRetry:true},'warn');
     const fresh=await GS44Session.renewAccessToken(sdk);if(!fresh)throw e;
-    token=fresh;storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
+    token=fresh;storage=GS66Storage.wrap(await service.getExtensionDataManager(sdk.getExtensionContext().id,token));
     registry=await storage.getDocument(COLLECTION,ROOT);
-   }else if(e.status===404||/404|not found/i.test(String(e.message)))registry={id:ROOT,sprints:[]};
-   else throw e;
+   }else throw e;
   }
+  diagnostic('startup.storage_verified',{success:true});
   // These independent reads previously serialized startup. Keep migration after project discovery.
   contextKey='pnpc-gs-ui:'+encodeURIComponent(organizationApiBase())+':'+encodeURIComponent(sdk.getUser?.()?.id||'anonymous');
   gs50RemotePreferenceId='user-'+String(sdk.getUser?.()?.id||'anonymous').replace(/[^a-z0-9-]/gi,'-');
@@ -917,22 +924,22 @@ async function persist(change,render=true,announce=true,localFeedback=null){
   // The extension-data service ETag on setDocument provides the final atomic check.
   let latest;
   try{latest=await storage.getDocument(COLLECTION,ROOT);}catch(e){
-   if(e.status===404||/404|not found/i.test(String(e.message)))latest=null;
-   else if(e.status===401||e.status===403||/TF400813|not authorized|unauthorized/i.test(String(e.message||''))){
+   if(e.status===401||e.status===403||/TF400813|not authorized|unauthorized/i.test(String(e.message||''))){
     // Retry only the read, before any mutation. Never blindly replay setDocument.
     diagnostic('registry.save_auth_refresh',{status:e.status||0},'warn');
-    const freshToken=await sdk.getAccessToken();if(!freshToken)throw e;
+    const freshToken=await GS44Session.renewAccessToken(sdk);if(!freshToken)throw e;
     token=freshToken;
     const service=await sdk.getService('ms.vss-features.extension-data-service');
-    storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
+    storage=GS66Storage.wrap(await service.getExtensionDataManager(sdk.getExtensionContext().id,token));
     latest=await storage.getDocument(COLLECTION,ROOT);
    }else throw e;
   }
   if(latest&&registry.__etag!==latest.__etag){
-   throw Error('Another team member saved changes since you loaded this page. Refresh Global Sprints to load their changes before saving yours.');
+   if(GS66Storage)GS66Storage.stats.conflicts++;diagnostic('storage.etag_conflict',{conflict:true},'warn');throw Error('Another team member saved changes since you loaded this page. Refresh Global Sprints to load their changes before saving yours.');
   }
   if(!latest&&registry.__etag!==undefined)throw Error('The shared registry changed or was removed. Refresh before saving.');
-  const next=structuredClone(registry);await change(next);if(registry.__etag!==undefined)next.__etag=registry.__etag;
+  const next=structuredClone(registry);await change(next);gs70PruneBoardExclusions(next);if(registry.__etag!==undefined)next.__etag=registry.__etag;
+  if(JSON.stringify(next)===JSON.stringify(registry))return true;
   const saved=await storage.setDocument(COLLECTION,next);registry=saved;
  if(render)renderSprintPicker($('sprintPicker').value);
  if(announce)notify('Changes saved successfully.');return true;
@@ -1068,7 +1075,7 @@ async function refreshSharedRegistryForExecution(){
   if(!refreshed)throw error;
   token=refreshed;
   const service=await sdk.getService('ms.vss-features.extension-data-service');
-  storage=await service.getExtensionDataManager(sdk.getExtensionContext().id,token);
+  storage=GS66Storage.wrap(await service.getExtensionDataManager(sdk.getExtensionContext().id,token));
   latest=await storage.getDocument(COLLECTION,ROOT);
  }
  if(!latest||!Array.isArray(latest.sprints)||!Array.isArray(latest.workspaces))throw Error('Shared workspace data is unavailable. No local assignments were changed.');
@@ -1094,14 +1101,14 @@ async function toggleProjectManager(){
  $('manageProjects').textContent=opened?'Hide project configuration ▴':'Configure included / excluded projects ▾';
  notify(opened?'Project configuration opened.':'Project configuration closed.');
 }
-async function loadItems(){try{if(!workspaceSprints().length)throw Error('Create a sprint in this workspace first.');notify('Loading work items…');const names=$('project').value?[$('project').value]:projects.filter(p=>projectVisibility.includes(p.id)).map(p=>p.name);if(!names.length)throw Error('No included projects. Open Manage projects to include at least one.');const collected=[];for(const name of names){const escaped=name.replace(/'/g,"''");const state=$('stateFilter').value==='active'?" AND [System.State] NOT IN ('Closed','Removed','Completed','Done','Resolved','Accepted','Cut','Cancelled','Canceled','Tested and Approved','Development Complete')":'';const wiql={query:`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${escaped}'${state} ORDER BY [System.ChangedDate] DESC`};const r=await api(`/${encodeURIComponent(name)}/_apis/wit/wiql?$top=${MAX_ITEMS}&api-version=7.1`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wiql)});const ids=(r.workItems||[]).slice(0,MAX_ITEMS).map(x=>x.id);for(let i=0;i<ids.length;i+=200){const detail=await api(`/_apis/wit/workitems?ids=${ids.slice(i,i+200).join(',')}&fields=System.Id,System.Title,System.TeamProject,System.State,System.AssignedTo,System.WorkItemType&api-version=7.1`);collected.push(...(detail.value||[]).map(x=>({id:x.id,rev:x.rev,project:x.fields['System.TeamProject'],title:x.fields['System.Title'],state:x.fields['System.State'],type:x.fields['System.WorkItemType'],assignee:x.fields['System.AssignedTo']?.displayName||'Unassigned',assigneeId:x.fields['System.AssignedTo']?.id||'',assigneeEmail:x.fields['System.AssignedTo']?.uniqueName||'',url:x._links?.html?.href||''})));}}
+async function loadItems(){try{if(!workspaceSprints().length)throw Error('Create a sprint in this workspace first.');notify('Loading work items…');const names=$('project').value?[$('project').value]:projects.filter(p=>projectVisibility.includes(p.id)).map(p=>p.name);if(!names.length)throw Error('No included projects. Open Manage projects to include at least one.');const collected=[];for(const name of names){const escaped=name.replace(/'/g,"''");const state=$('stateFilter').value==='active'?" AND [System.State] NOT IN ('Closed','Removed','Completed','Done','Resolved','Accepted','Cut','Cancelled','Canceled','Tested and Approved','Development Complete')":'';const wiql={query:`SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${escaped}'${state} ORDER BY [System.ChangedDate] DESC`};const r=await api(`/${encodeURIComponent(name)}/_apis/wit/wiql?$top=${MAX_ITEMS}&api-version=7.1`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(wiql)});const ids=(r.workItems||[]).slice(0,MAX_ITEMS).map(x=>x.id);for(let i=0;i<ids.length;i+=200){const detail=await api('/_apis/wit/workitemsbatch?api-version=7.1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids.slice(i,i+200),$expand:'Relations',errorPolicy:'Omit'})});collected.push(...(detail.value||[]).map(x=>{gs66RecordHierarchy(x,true);const item=normalizeItem(x);item.parentId=GS40Core.relationIds(x,'System.LinkTypes.Hierarchy-Reverse')[0]||null;return item;}));}}
 // Filter after retrieval as well: inherited/custom project processes can define
 // terminal states with names not covered by the WIQL fast-path exclusion.
 if($('stateFilter').value==='active'){
  const sample=[...new Map(collected.filter(w=>w.project&&w.type).map(w=>[workflowKey(w),w])).values()];
  await Promise.allSettled(sample.map(w=>getStates(w)));
 }
-items=$('stateFilter').value==='active'?collected.filter(isAvailableForPlanning):collected;renderBacklog();renderBoard();rememberContext();notify(`Loaded ${items.length} work items across ${names.length} project(s).`);
+items=$('stateFilter').value==='active'?collected.filter(isAvailableForPlanning):collected;renderBacklog();renderSuggestions();renderBoard();rememberContext();notify(`Loaded ${items.length} work items across ${names.length} project(s).`);
 }catch(e){notify(e.message,true);}}
 // Finished/removed work is available only through an explicit All states selection.
 // The queue is intentionally not filtered: a queued ticket stays visible until
@@ -1132,14 +1139,8 @@ function renderSuggestions(){
   const b=document.createElement('button');b.type='button';b.setAttribute('role','option');
   const main=document.createElement('span');const parent=[...browserItems,...items,...assignedItems].find(x=>Number(x.id)===Number(w.parentId));main.textContent=`${parent?'↳ ':''}#${w.id} · ${w.title}${parent?' (under #'+parent.id+')':''}`;if(parent)main.style.paddingLeft='14px';
   const sub=document.createElement('span');sub.className='muted';sub.textContent=`${w.type||'Work Item'} · ${w.project} · ${w.state}`;
-  b.append(main,sub);const included=(currentSprint()?.itemIds||[]).some(id=>Number(id)===Number(w.id));b.disabled=!currentSprint()||included||browserSelection.has(w.id);b.title=included?'Already on this sprint':browserSelection.has(w.id)?'Already queued':'Queue this item without adding it to the Board';b.onclick=()=>{if(!gs52QueueWork(w))return;gs52RefreshQueue();};target.append(b);
-  if(!GS40Core.isTask(w)){
-   const add=document.createElement('button');add.type='button';add.className='secondary';
-   add.textContent='Optional: preview package';add.disabled=!currentSprint();
-   add.title='Add work package directly to the sprint; fetch associated children from Azure DevOps';
-   add.onclick=()=>void gs40AddWorkPackage(w.id);
-   target.append(add);
-  }
+  b.append(main,sub);const included=(currentSprint()?.itemIds||[]).some(id=>Number(id)===Number(w.id));b.disabled=!currentSprint()||included||browserSelection.has(w.id);b.title=included?'Already on this sprint':browserSelection.has(w.id)?'Already queued':gs53IsFeature(w)?'Queue feature for existing feature import rules':'Queue this item only; descendants require explicit review';b.onclick=()=>{if(!gs52QueueWork(w))return;gs52RefreshQueue();};target.append(b);
+  const packageControl=gs66PackageControl(w,!currentSprint(),[...browserItems,...items,...assignedItems]);if(packageControl)target.append(packageControl);
 
  }
  if(!matches.length){const hint=document.createElement('div');hint.className='hint';hint.textContent='No matches yet. Load work items or try another term.';target.append(hint);}
@@ -1150,10 +1151,10 @@ async function lookupNearbyIds(value){
  const n=Number(match[1]),sequence=++searchSequence;
  const ids=[];for(let id=Math.max(1,n-5);id<=n+12;id++)ids.push(id);
  try{
-  const response=await api(`/_apis/wit/workitems?ids=${ids.join(',')}&fields=System.Id,System.Title,System.TeamProject,System.State,System.AssignedTo,System.WorkItemType,System.CreatedDate&errorPolicy=Omit&api-version=7.1`);
+  const response=await api('/_apis/wit/workitemsbatch?api-version=7.1',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids,$expand:'Relations',errorPolicy:'Omit'})});
   if(sequence!==searchSequence)return;
   const allowed=new Set(projects.filter(p=>projectVisibility.includes(p.id)).map(p=>p.name));
-  nearbyResults=(response.value||[]).filter(x=>allowed.has(x.fields['System.TeamProject'])).map(x=>({id:x.id,rev:x.rev,project:x.fields['System.TeamProject'],title:x.fields['System.Title']||'',state:x.fields['System.State']||'',type:x.fields['System.WorkItemType']||'',assignee:x.fields['System.AssignedTo']?.displayName||'Unassigned',assigneeId:x.fields['System.AssignedTo']?.id||'',assigneeEmail:x.fields['System.AssignedTo']?.uniqueName||'',url:x._links?.html?.href||''}));
+  nearbyResults=(response.value||[]).filter(x=>allowed.has(x.fields['System.TeamProject'])).map(x=>{gs66RecordHierarchy(x,true);const item=normalizeItem(x);item.parentId=GS40Core.relationIds(x,'System.LinkTypes.Hierarchy-Reverse')[0]||null;return item;});
  }catch{if(sequence!==searchSequence)return;nearbyResults=[];}
  renderSuggestions();
 }
@@ -1181,20 +1182,44 @@ function renderBacklog(){
   const actions=document.createElement('td');
   const included=!!sprint?.itemIds.some(id=>Number(id)===Number(w.id));
   const button=document.createElement('button');button.className='secondary';button.type='button';
-  button.textContent=included?'Already on sprint':browserSelection.has(w.id)?'Remove from queue':'Queue item';
+  button.textContent=included?'Already on sprint':browserSelection.has(w.id)?'Remove from queue':gs53IsFeature(w)?'Queue feature':gs66HierarchyState(w,items)==='standalone'?'Queue item':'Queue item only';
   button.disabled=!sprint||included||bulkBusy;
   button.onclick=()=>{
    if(browserSelection.has(w.id))gs52UnqueueWork(w.id);else gs52QueueWork(w);
    gs52RefreshQueue();
   };
-  actions.append(button);tr.append(actions);body.append(tr);
+  actions.append(button);const packageControl=gs66PackageControl(w,!sprint||bulkBusy,items);if(packageControl)actions.append(packageControl);tr.append(actions);body.append(tr);
  }
  if(!body.children.length){const tr=document.createElement('tr');tr.innerHTML='<td colspan="5">No matching loaded work items.</td>';body.append(tr);}
  updateBulkToolbar();
 }
-async function toggleItem(id){let s;try{s=requireSprint();}catch(e){return notify(e.message,true);}if(!(await guardSprint()))return;const wasIncluded=s.itemIds.includes(id);
- if(!wasIncluded){const item=[...items,...browserItems,...nearbyResults,...assignedItems].find(w=>Number(w.id)===Number(id));if(gs53IsFeature(item))return gs41OpenPackagePreview(id);}
- const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===s.id);t.itemIds=t.itemIds.includes(id)?t.itemIds.filter(x=>x!==id):[...t.itemIds,id];});if(ok){await loadAssignedItems();renderBrowser();renderBacklog();renderSuggestions();if(!wasIncluded&&/^#?\d+$/.test($('search').value.trim()))void lookupNearbyIds(String(id));notify(`Work item #${id} ${wasIncluded?'removed from':'added to'} the sprint.`);}}
+function gs69RemoveMembership(target,ids,contextIds=[]){
+ const removing=new Set(ids.map(Number));target.itemIds=(target.itemIds||[]).filter(id=>!removing.has(Number(id)));
+ // Only explicitly removed parent/card IDs need a context exclusion; children
+ // leave through membership. Do not store copies of work items or snapshots.
+ const excluded=[...new Set([...(target.boardExcludedIds||[]).map(Number),...contextIds.map(Number)])].filter(id=>Number.isSafeInteger(id));
+ if(excluded.length)target.boardExcludedIds=excluded;
+ for(const id of contextIds)removing.add(Number(id));
+ for(const key of ['itemLanes','blockedItems','doneDisplayIds','taskChecks'])for(const id of removing)if(target[key])delete target[key][id];
+ for(const [key,list] of Object.entries(target.cardOrder||{}))if(Array.isArray(list))target.cardOrder[key]=list.filter(id=>!removing.has(Number(id)));
+}
+async function gs69RemoveFromBoard(w){
+ const sprint=currentSprint();if(!sprint)return;
+ if(!(await guardSprint())||currentSprint()?.id!==sprint.id)return;
+ const group=gs56BoardParents(),cardId=Number(w.id),members=new Set((currentSprint().itemIds||[]).map(Number));
+ const children=gs54IsStory(w)?(group.withChildren.get(cardId)||[]).map(k=>Number(k.id)).filter(id=>members.has(id)):[];
+ const ids=[...new Set([cardId,...children])].filter(id=>members.has(id));
+ if(!ids.length)return notify('This card is not assigned to this sprint.',true);
+ if(children.length&&!confirm(`Remove this work package and its ${children.length} assigned Task(s) from the sprint? Azure DevOps is unchanged.`))return;
+ const contextIds=gs54IsTask(w)?[]:[cardId];
+ const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===sprint.id);if(!t)throw Error('Sprint no longer exists');gs69RemoveMembership(t,ids,contextIds);},false);
+ if(!ok||currentSprint()?.id!==sprint.id)return;
+ if(ids.some(id=>(currentSprint().itemIds||[]).some(x=>Number(x)===id)))return notify('Sprint removal could not be verified. Refresh before retrying.',true);
+ renderBoard();renderSprintHealth();renderTimeline();await loadAssignedItems();if(currentSprint()?.id!==sprint.id)return;renderBrowser();renderBacklog();renderSuggestions();notify(`${ids.length} work item(s) removed from the sprint.`);
+}
+async function toggleItem(id){id=Number(id);let s;try{s=requireSprint();}catch(e){return notify(e.message,true);}if(!(await guardSprint())||currentSprint()?.id!==s.id)return;const wasIncluded=(s.itemIds||[]).some(x=>Number(x)===id);
+ if(!wasIncluded){const item=[...items,...browserItems,...nearbyResults,...assignedItems].find(w=>Number(w.id)===id);if(gs53IsFeature(item))return gs41OpenPackagePreview(id);}
+ const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===s.id);if(!t)throw Error('Sprint no longer exists');if(wasIncluded)gs69RemoveMembership(t,[id],[id]);else if(!t.itemIds.some(x=>Number(x)===id))t.itemIds.push(id);},false);if(ok){renderBoard();await loadAssignedItems();renderBrowser();renderBacklog();renderSuggestions();if(!wasIncluded&&/^#?\d+$/.test($('search').value.trim()))void lookupNearbyIds(String(id));notify(`Work item #${id} ${wasIncluded?'removed from':'added to'} the sprint.`);}}
 async function loadAssignedItems(){
  const seq=++assignedLoadSequence;
  const s=registry?.sprints.find(x=>x.id===$('sprintPicker').value);
@@ -1245,6 +1270,7 @@ async function enrichHierarchy(found,sequence){
   const parentIds=await hierarchyMapBounded(frontier,async w=>{
    try{
     const record=await api(`/_apis/wit/workitems/${w.id}?$expand=Relations&api-version=7.1`);
+    gs66RecordHierarchy(record,true);
     const relation=(record.relations||[]).find(r=>r.rel==='System.LinkTypes.Hierarchy-Reverse');
     const match=relation?.url?.match(/\/(\d+)(?:\?.*)?$/);
     w.parentId=match?Number(match[1]):null;return w.parentId;
@@ -1280,20 +1306,20 @@ async function saveBoardDraft(){
  const sp=currentSprint(),w=activeWorkspace();if(!sp||!w)return notify('Select a sprint first.',true);
  const drafts=boardDrafts();if(drafts.length>=10)return notify('This workspace already has 10 drafts. Delete a draft to save another.',true);
  const name=prompt('Name this planning draft:',`${sp.name} · Draft ${drafts.length+1}`)?.trim();if(!name)return;
- const now=new Date().toISOString(),draft={id:crypto.randomUUID(),name:name.slice(0,120),savedAt:now,sourceSprintId:sp.id,itemIds:[...(sp.itemIds||[])],itemLanes:structuredClone(sp.itemLanes||{}),blockedItems:structuredClone(sp.blockedItems||{}),customLanes:structuredClone(sp.customLanes||[]),laneMappings:structuredClone(sp.laneMappings||{})};
+ const now=new Date().toISOString(),draft={id:crypto.randomUUID(),name:name.slice(0,120),savedAt:now,sourceSprintId:sp.id,itemIds:[...(sp.itemIds||[])],...(sp.boardExcludedIds?.length?{boardExcludedIds:[...sp.boardExcludedIds]}:{}),itemLanes:structuredClone(sp.itemLanes||{}),blockedItems:structuredClone(sp.blockedItems||{}),customLanes:structuredClone(sp.customLanes||[]),laneMappings:structuredClone(sp.laneMappings||{})};
  const ok=await persist(r=>{const target=r.workspaces.find(x=>x.id===w.id);target.boardDrafts||=[];if(target.boardDrafts.length>=10)throw Error('Draft limit reached.');target.boardDrafts.push(draft);},false);
  if(ok){renderBoardDrafts();$('boardDraftPicker').value=draft.id;try{const stored=await storage.getDocument(COLLECTION,ROOT);if(!stored.workspaces?.find(x=>x.id===w.id)?.boardDrafts?.some(x=>x.id===draft.id))throw Error('Draft was not found in saved registry.');registry=stored;renderBoardDrafts();$('boardDraftPicker').value=draft.id;notify('Planning draft saved and verified. Azure DevOps work items were not changed.');}catch(e){notify('Draft save could not be verified: '+e.message,true);}}
 }
 async function resetSprintBoard(){
  const sp=currentSprint();if(!sp)return notify('Select a sprint first.',true);
  if(!confirm(`Reset the board for "${sp.name}"?\n\nThis removes ${sp.itemIds?.length||0} sprint assignments, blocked flags and card lane overrides. Azure DevOps work items and their workflow states remain unchanged.\n\nSave a planning draft first if you want to revisit this arrangement.`))return;
- const ok=await persist(r=>{const target=r.sprints.find(x=>x.id===sp.id);target.itemIds=[];target.itemLanes={};target.blockedItems={};},false);
+ const ok=await persist(r=>{const target=r.sprints.find(x=>x.id===sp.id);target.itemIds=[];target.itemLanes={};target.blockedItems={};delete target.boardExcludedIds;},false);
  if(ok){assignedItems=[];renderSprintFields();renderBoardDrafts();notify('Sprint board reset. Host-project work items were not changed.');}
 }
 async function restoreBoardDraft(){
  const sp=currentSprint(),d=boardDrafts().find(x=>x.id===$('boardDraftPicker').value);if(!sp||!d)return notify('Select a sprint and a draft.',true);
  if(!confirm(`Restore "${d.name}" into "${sp.name}"?\n\nThis replaces the sprint's ${sp.itemIds?.length||0} current assignments with ${d.itemIds.length} saved assignments and restores card lanes and blockers. Azure DevOps workflow states remain unchanged.`))return;
- const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===sp.id);t.itemIds=[...d.itemIds];t.itemLanes=structuredClone(d.itemLanes||{});t.blockedItems=structuredClone(d.blockedItems||{});t.customLanes=structuredClone(d.customLanes||[]);t.laneMappings=structuredClone(d.laneMappings||{});},false);
+ const ok=await persist(r=>{const t=r.sprints.find(x=>x.id===sp.id);t.itemIds=[...d.itemIds];if(d.boardExcludedIds?.length)t.boardExcludedIds=[...d.boardExcludedIds];else delete t.boardExcludedIds;t.itemLanes=structuredClone(d.itemLanes||{});t.blockedItems=structuredClone(d.blockedItems||{});t.customLanes=structuredClone(d.customLanes||[]);t.laneMappings=structuredClone(d.laneMappings||{});},false);
  if(ok){await loadAssignedItems();renderSprintFields();renderBoardDrafts();notify('Planning draft restored. No Azure DevOps states changed.');}
 }
 // Draft deletion must be confirmed against the organization-scoped persisted registry.
@@ -1341,7 +1367,7 @@ const LANE_PRESETS={'Backlog / Planned':'To Do','Ready to Start':'To Do','Active
 const LANE_CATEGORIES=['To Do','In Progress','Done','Closed'];
 let diagnosticEvents=[];const DIAG_KEY='pnpc-global-sprints-diagnostics-v2';
 const DIAG_LIMIT=600;
-const DIAG_VERSION='1.0.63';
+const DIAG_VERSION='1.0.71';
 let diagnosticSessionId='';
 // Production diagnostic payloads are deliberately numeric/boolean or finite enums.
 // Free-form strings (including messages and exception text) must never be exported.
@@ -1398,11 +1424,12 @@ function diagnosticCoverage(){
 function renderDiagnostics(){
  const node=$('diagnosticStatus');if(node)node.textContent=`${diagnosticEvents.length} events (max ${DIAG_LIMIT}) · SDK ${sdk?'ready':'unavailable'} · Storage ${storage?'connected':'unavailable'} · ADO ${token?'authenticated':'unavailable'}`;
  const summary=$('diagnosticAcceptance');if(summary){const a=diagnosticAcceptance();summary.textContent='Current session · '+a.counts.events+' events · '+a.counts.warnings+' warnings · '+a.counts.errors+' errors\n'+a.checks.map(c=>c.status.toUpperCase()+' · '+c.name).join('\n');}
+ const storageSummary=$('gs66StorageSummary');if(storageSummary)storageSummary.textContent=GS66Storage?JSON.stringify(GS66Storage.stats,null,2):'Storage initialization pending.';
  const view=$('diagnosticRecent');if(view)view.textContent=diagnosticEvents.slice(-20).reverse().map(sanitizedDiagnosticEvent).filter(Boolean).map(e=>`${e.at||'Unknown time'}  ${e.severity.toUpperCase()}  ${e.kind}  ${JSON.stringify(e.details)}`).join('\n')||'No events captured yet.';
 }
 function downloadDiagnostics(){
  diagnosticCoverage();diagnostic('diagnostics.export',{eventCount:diagnosticEvents.length});
- const payload={schema:'pnpc.diagnostics.v4',product:'global-sprints',version:DIAG_VERSION,generatedAt:new Date().toISOString(),capabilities:{sdk:!!sdk,extensionStorage:!!storage,workItemApi:!!token},events:diagnosticEvents.map(sanitizedDiagnosticEvent).filter(Boolean)};
+ const payload={schema:'pnpc.diagnostics.v4',product:'global-sprints',version:DIAG_VERSION,generatedAt:new Date().toISOString(),capabilities:{sdk:!!sdk,extensionStorage:!!storage,workItemApi:!!token},storage:GS66Storage?structuredClone(GS66Storage.stats):null,events:diagnosticEvents.map(sanitizedDiagnosticEvent).filter(Boolean)};
  const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download=`global-sprints-support-diagnostics-${DIAG_VERSION}.json`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function clearDiagnostics(){diagnosticEvents=[];try{localStorage.removeItem(DIAG_KEY);}catch(_){}diagnostic('diagnostics.cleared');}
@@ -1727,8 +1754,8 @@ async function getStates(w,refresh=false){
 }
 function assignedSelection(){
   const sprint=registry?.sprints.find(x=>x.id===$('sprintPicker').value);
-  const available=new Map([...items,...assignedItems].map(w=>[w.id,w]));
-  return (sprint?.itemIds||[]).map(id=>available.get(id)).filter(Boolean);
+  const available=new Map([...items,...assignedItems].map(w=>[Number(w.id),w]));
+  return [...new Set((sprint?.itemIds||[]).map(Number))].map(id=>available.get(id)).filter(Boolean);
 }
 function workItemLink(w){
   const link=document.createElement('a');link.textContent=`#${w.id} · ${w.title}`;
@@ -1916,39 +1943,34 @@ async function openBoardItemDetail(w){
  if(!dialog){dialog=document.createElement('dialog');dialog.id='gs-board-item-dialog';document.body.append(dialog);}
  dialog.className='gs-ticket-dialog';dialog.replaceChildren();
  const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
- const head=el('header','gs-ticket-header');const heading=el('div');heading.append(el('small','gs-ticket-eyebrow',w.project+' · '+w.type+' · #'+w.id),el('h2','',w.title));const close=el('button','secondary','Close');close.type='button';close.onclick=()=>dialog.close();head.append(heading,close);dialog.append(head);
+ const head=el('header','gs-ticket-header');const heading=el('div');heading.append(el('small','gs-ticket-eyebrow',w.project+' · '+w.type+' · #'+w.id),el('h2','',w.title));const headerActions=el('div','gs-ticket-header-actions');const topSave=el('button','gs-ticket-top-save','Save Changes');topSave.type='button';topSave.disabled=true;const close=el('button','secondary','Close');close.type='button';close.onclick=()=>dialog.close();headerActions.append(topSave,close);head.append(heading,headerActions);dialog.append(head);
  const form=el('form','gs-ticket-form');form.addEventListener('submit',event=>event.preventDefault());
  const grid=el('div','gs-ticket-grid');const field=(label,control)=>{const wrap=el('label','gs-ticket-field');wrap.append(el('span','',label),control);grid.append(wrap);return control;};
  const title=field('Title',el('input'));title.value=w.title;title.required=true;
  const state=field('Azure DevOps state',el('select'));state.add(new Option(w.state,w.state));
  const assignee=field('Assigned to',el('input'));assignee.value=w.assigneeIdentity|| (w.assignee==='Unassigned'?'':w.assignee);assignee.placeholder='Search by name or enter an email';assignee.autocomplete='off';assignee.setAttribute('role','combobox');assignee.setAttribute('aria-autocomplete','list');assignee.setAttribute('aria-expanded','false');
- const assignResults=el('div','gs-assignee-results');assignResults.setAttribute('role','listbox');assignResults.setAttribute('aria-label','Assign to an Azure DevOps user');
+ const assignResults=el('div','gs-assignee-results');assignResults.hidden=true;assignResults.id='gs71-card-assignee-options';assignee.setAttribute('aria-controls',assignResults.id);assignResults.setAttribute('role','listbox');assignResults.setAttribute('aria-label','Assign to an Azure DevOps user');
  const assignHelp=el('small','gs-ticket-help','Select a suggested Azure DevOps user, enter a full email, or clear to unassign.');
  // Keep suggestion buttons outside the label element: nested interactive controls
  // can steal clicks and cause browsers to refocus the input without selecting.
  const assignLabel=assignee.parentElement,assignContainer=el('div','gs-assignee-picker');assignLabel.parentElement.insertBefore(assignContainer,assignLabel);assignContainer.append(assignLabel,assignResults,assignHelp);
- let selectedAssignee=null,assignSearchSeq=0,assignSearchTimer=null;
- const clearAssigneeResults=()=>{assignResults.replaceChildren();assignee.setAttribute('aria-expanded','false');};
- assignee.addEventListener('input',()=>{
-  selectedAssignee=null;clearTimeout(assignSearchTimer);clearAssigneeResults();const query=assignee.value.trim();
-  if(query.length<2||query.includes('@'))return;
-  const seq=++assignSearchSeq;
-  assignSearchTimer=setTimeout(async()=>{
-   try{
-    const users=await searchMentionIdentities(query);
-    if(seq!==assignSearchSeq||assignee.value.trim()!==query)return;
-    clearAssigneeResults();
-    for(const identity of users.slice(0,12)){
-     const choice=el('button','secondary gs-mention-option',identity.name+(identity.email?' · '+identity.email:''));choice.type='button';choice.setAttribute('role','option');
-     choice.onclick=()=>{selectedAssignee=identity;assignSearchSeq++;assignee.value=identity.email?identity.name+' <'+identity.email+'>':identity.name;clearAssigneeResults();feedback.textContent='Selected '+identity.name+'. Save Changes to update Azure DevOps.';};
-     assignResults.append(choice);
-    }
-    if(!users.length)assignResults.append(el('small','gs-ticket-help','No users found. You can enter a full email address instead.'));
-    assignee.setAttribute('aria-expanded','true');
-   }catch(e){if(seq===assignSearchSeq){clearAssigneeResults();assignResults.append(el('small','gs-ticket-help','User search unavailable: '+e.message+'. Enter a full email address instead.'));assignee.setAttribute('aria-expanded','true');}}
-  },250);
- });
- assignee.addEventListener('keydown',event=>{if(event.key==='Escape'){assignSearchSeq++;clearTimeout(assignSearchTimer);clearAssigneeResults();}});
+ let selectedAssignee=null,assignSearchSeq=0,assignSearchTimer=null,assignListPromise=null;
+ const clearAssigneeResults=()=>{assignSearchSeq++;clearTimeout(assignSearchTimer);assignResults.replaceChildren();assignResults.hidden=true;assignee.setAttribute('aria-expanded','false');};
+ const chooseAssignee=identity=>{selectedAssignee=identity;assignSearchSeq++;clearTimeout(assignSearchTimer);assignee.value=identity?(identity.email?identity.name+' <'+identity.email+'>':identity.name):'';clearAssigneeResults();markCardEdited();feedback.textContent=identity?'Selected '+identity.name+'. Save Changes to update Azure DevOps.':'Unassigned. Save Changes to update Azure DevOps.';};
+ const drawAssignees=(users,query,failures=0,searchFailed=false)=>{assignResults.replaceChildren();const clear=el('button','secondary gs-mention-option','Unassigned');clear.type='button';clear.setAttribute('role','option');clear.onclick=()=>chooseAssignee(null);assignResults.append(clear);
+  for(const identity of gs66FilterIdentities(users,query)){const choice=el('button','secondary gs-mention-option',identity.name+(identity.email?' · '+identity.email:''));choice.type='button';choice.setAttribute('role','option');choice.setAttribute('aria-selected',String(String(identity.id).toLowerCase()===String(selectedAssignee?.id||w.assigneeId||'').toLowerCase()));choice.onclick=()=>chooseAssignee(identity);assignResults.append(choice);}
+  if(failures||searchFailed)assignResults.append(el('small','gs-ticket-help','Some Azure DevOps membership or identity results are unavailable. Known matches are shown; enter a full email or try again.'));
+  if(!gs66FilterIdentities(users,query).length)assignResults.append(el('small','gs-ticket-help','No matching people. Enter a full email address or clear to unassign.'));assignee.setAttribute('aria-expanded','true');};
+ const showAssignees=async(query,remote=false)=>{const seq=++assignSearchSeq;if(!assignListPromise){assignListPromise=gs66BoardAssignees(w).catch(()=>({users:gs66MergeIdentities(w.assigneeId?[{id:w.assigneeId,name:w.assignee,email:w.assigneeIdentity}]:[]),failures:1}));}assignResults.hidden=false;assignResults.replaceChildren(el('small','gs-ticket-help','Loading configured project members…'));assignee.setAttribute('aria-expanded','true');const list=await assignListPromise;if(seq!==assignSearchSeq)return;drawAssignees(list.users,query,list.failures);if(remote&&query.length>=2&&!query.includes('@')){try{const extra=await searchMentionIdentities(query);if(seq!==assignSearchSeq)return;drawAssignees(gs66MergeIdentities(list.users,extra),query,list.failures);}catch(e){if(seq===assignSearchSeq)drawAssignees(list.users,query,list.failures,true);}}};
+ const activateAssignees=()=>{if(assignee.getAttribute('aria-expanded')!=='true'){assignee.select();void showAssignees('');}};
+ assignee.addEventListener('click',activateAssignees);
+ assignee.addEventListener('input',()=>{selectedAssignee=null;assignSearchSeq++;clearTimeout(assignSearchTimer);const query=assignee.value.trim();void showAssignees(query,false);if(query.length>=2&&!query.includes('@'))assignSearchTimer=setTimeout(()=>void showAssignees(query,true),250);});
+ assignee.addEventListener('keydown',event=>{if(event.key==='ArrowDown'&&assignee.getAttribute('aria-expanded')!=='true'){event.preventDefault();activateAssignees();}});
+ assignContainer.addEventListener('keydown',event=>{if(event.key==='Escape'&&!assignResults.hidden){event.preventDefault();event.stopPropagation();clearAssigneeResults();assignee.focus();}});
+ assignContainer.addEventListener('focusout',event=>{if(event.relatedTarget&&!assignContainer.contains(event.relatedTarget))queueMicrotask(()=>{if(!assignContainer.contains(document.activeElement))clearAssigneeResults();});});
+ const dismissAssignees=event=>{if(!assignContainer.contains(event.target))clearAssigneeResults();};
+ dialog.addEventListener('pointerdown',dismissAssignees);
+ dialog.addEventListener('close',()=>{clearAssigneeResults();dialog.removeEventListener('pointerdown',dismissAssignees);},{once:true});
  const effort=field('Effort / Story Points',el('input'));effort.type='number';effort.min='0';effort.step='any';effort.value=w.effort??'';
  const detailSection=el('section','gs-ticket-rich-fields');
  detailSection.append(el('h3','','Planning details'));
@@ -1963,8 +1985,8 @@ async function openBoardItemDetail(w){
  const estimateHelp=el('small','gs-ticket-help','Uses the estimation field supported by this work-item type.');grid.append(estimateHelp);
  const info=el('p','gs-ticket-help','Changes are saved to Azure DevOps. Sprint membership and swimlanes are managed on the board.');
  const feedback=el('p','gs-ticket-feedback');feedback.setAttribute('role','status');
- const actions=el('div','gs-ticket-actions');const link=el('a','gs-ticket-external','Open in Azure DevOps ↗');link.href=w.url||`${organizationApiBase()}/${encodeURIComponent(w.project)}/_workitems/edit/${w.id}`;link.target='_blank';link.rel='noopener noreferrer';const save=el('button','','Save Changes');save.type='submit';actions.append(link,save);
- form.append(grid,detailSection,info,feedback,actions);dialog.append(form);
+ const actions=el('div','gs-ticket-actions');const link=el('a','gs-ticket-external','Open in Azure DevOps ↗');link.href=w.url||`${organizationApiBase()}/${encodeURIComponent(w.project)}/_workitems/edit/${w.id}`;link.target='_blank';link.rel='noopener noreferrer';const save=el('button','','Save Changes');save.type='submit';save.disabled=true;actions.append(link,save);
+ form.append(grid,detailSection,info,feedback,actions);dialog.append(form);topSave.onclick=()=>form.requestSubmit(save);
  const comments=el('section','gs-ticket-comments');comments.append(el('h3','','Comments'));const history=el('div','gs-ticket-comment-history','Loading comments…');const comment=el('textarea');comment.rows=3;comment.placeholder='Add a comment to this work item';comment.setAttribute('aria-label','New work item comment');const send=el('button','secondary','Add Comment');send.type='button';
  const mentionResults=el('div','gs-mention-results');mentionResults.setAttribute('role','listbox');mentionResults.setAttribute('aria-label','Mention people');
  const mentionHelp=el('small','gs-ticket-help','Type @ followed by a name, then select a matching Azure DevOps identity.');
@@ -2024,11 +2046,13 @@ async function openBoardItemDetail(w){
 
  // A returning stale browser tab auto-reloads; keep unsaved card edits in this
  // tab's session storage, then offer them on reopening the same work item.
- let gs44Dirty=false;
+ let gs44Dirty=false,cardSaving=false,cardReady=false;
+ const setCardSaveState=(status,message)=>{const labels={ready:'Save Changes',saving:'Saving…',saved:'✓ Saved',failed:'Save failed — Retry'};for(const button of [topSave,save]){button.textContent=labels[status];button.dataset.saveState=status;button.disabled=!cardReady||status==='saving';}if(message!==undefined)feedback.textContent=message;};
+ const markCardEdited=()=>{gs44Dirty=true;if(!cardSaving)setCardSaveState('ready','Unsaved changes.');};
  const cardInputs={title,state,assignee,effort,description,criteria,comment};
  for(const fieldNode of Object.values(cardInputs)){
-  fieldNode.addEventListener('input',()=>{gs44Dirty=true;});
-  fieldNode.addEventListener('change',()=>{gs44Dirty=true;});
+  fieldNode.addEventListener('input',()=>{if(fieldNode===comment)gs44Dirty=true;else markCardEdited();});
+  fieldNode.addEventListener('change',()=>{if(fieldNode===comment)gs44Dirty=true;else markCardEdited();});
  }
  GS44Session.setCardProvider(()=>{
   if(!dialog.open||!gs44Dirty)return null;
@@ -2061,18 +2085,26 @@ async function openBoardItemDetail(w){
   let markup;
   try{markup=mentionCommentHtml();}catch(e){feedback.textContent=e.message;return;}
   send.disabled=true;try{await api(`/${encodeURIComponent(w.project)}/_apis/wit/workItems/${w.id}/comments?format=html&api-version=7.1-preview.4`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:markup})});comment.value='';mentions.clear();clearMentionResults();renderSelectedMentions();feedback.textContent='Comment added.';diagnostic('ado.mentions.comment_posted',{workItemId:w.id,hadMention:markup.includes('data-vss-mention=')});await loadComments();}catch(e){diagnostic('ado.mentions.comment_failed',{workItemId:w.id,reason:String(e?.message||e).slice(0,170)},'error');feedback.textContent='Comment was not saved: '+e.message;}finally{send.disabled=false;}};
- form.onsubmit=async event=>{event.preventDefault();const changes=[];const put=(name,value)=>changes.push({op:'add',path:'/fields/'+name,value});if(title.value.trim()!==w.title)put('System.Title',title.value.trim());
+ form.onsubmit=async event=>{event.preventDefault();if(cardSaving||!cardReady)return;const changes=[];const put=(name,value)=>changes.push({op:'add',path:'/fields/'+name,value});if(title.value.trim()!==w.title)put('System.Title',title.value.trim());
  if(description.value!==plainText(w.description))put('System.Description',htmlText(description.value));
  if(!criteria.disabled&&criteria.value!==plainText(w.acceptanceCriteria))put('Microsoft.VSTS.Common.AcceptanceCriteria',htmlText(criteria.value));if(state.value!==w.state)put('System.State',state.value);
  const originalAssignee=w.assigneeIdentity|| (w.assignee==='Unassigned'?'':w.assignee);
  const changedAssignee=selectedAssignee?String(selectedAssignee.id).toLowerCase()!==String(w.assigneeId||'').toLowerCase():assignee.value.trim()!==originalAssignee;
- if(changedAssignee){try{put('System.AssignedTo',assignmentPatchValue(assignee.value,selectedAssignee));}catch(error){feedback.textContent=error.message;return;}}
- if(estimateField&&String(effort.value)!==String(w.effort??'')){if(effort.value!==''&&(!Number.isFinite(Number(effort.value))||Number(effort.value)<0)){feedback.textContent='Estimate must be zero or greater.';return;}changes.push(effort.value===''?{op:'remove',path:'/fields/'+estimateField}:{op:'add',path:'/fields/'+estimateField,value:Number(effort.value)});}
- if(!changes.length){feedback.textContent='No changes to save.';return;}save.disabled=true;try{const result=await api(`/_apis/wit/workitems/${w.id}?api-version=7.1`,{method:'PATCH',headers:{'Content-Type':'application/json-patch+json'},body:JSON.stringify([{op:'test',path:'/rev',value:w.rev},...changes])});const fresh=normalizeItem(result);for(const item of [w,...items,...assignedItems,...ancestorItems])if(Number(item.id)===Number(w.id))Object.assign(item,fresh);if(changes.some(change=>change.path==='/fields/System.State')&&currentSprint()?.doneDisplayIds?.[w.id]!==undefined)await setDoneDisplay(w,null);renderBoard();renderSprintHealth();renderTimeline();void autoReportObservation(currentSprint(),reportWork());feedback.textContent='Saved to Azure DevOps.';gs44Dirty=!!comment.value.trim();heading.querySelector('h2').textContent=fresh.title;selectedAssignee=null;assignee.value=fresh.assigneeIdentity|| (fresh.assignee==='Unassigned'?'':fresh.assignee);clearAssigneeResults();}catch(e){feedback.textContent='Save failed: '+e.message;}finally{save.disabled=false;}};
+ if(changedAssignee){try{put('System.AssignedTo',assignmentPatchValue(assignee.value,selectedAssignee));}catch(error){setCardSaveState('failed',error.message);return;}}
+ if(estimateField&&String(effort.value)!==String(w.effort??'')){if(effort.value!==''&&(!Number.isFinite(Number(effort.value))||Number(effort.value)<0)){setCardSaveState('failed','Estimate must be zero or greater.');return;}changes.push(effort.value===''?{op:'remove',path:'/fields/'+estimateField}:{op:'add',path:'/fields/'+estimateField,value:Number(effort.value)});}
+ if(!changes.length){feedback.textContent='No changes to save.';return;}
+ cardSaving=true;clearAssigneeResults();setCardSaveState('saving','Saving to Azure DevOps…');
+ const locked=[title,state,assignee,effort,description,criteria].filter(node=>!node.disabled);for(const node of locked)node.disabled=true;
+ close.disabled=true;const preventClose=event=>event.preventDefault();dialog.addEventListener('cancel',preventClose);
+ let committed=false;
+ try{const result=await api(`/_apis/wit/workitems/${w.id}?api-version=7.1`,{method:'PATCH',headers:{'Content-Type':'application/json-patch+json'},body:JSON.stringify([{op:'test',path:'/rev',value:w.rev},...changes])});committed=true;const fresh=normalizeItem(result);for(const item of [w,...items,...assignedItems,...ancestorItems])if(Number(item.id)===Number(w.id))Object.assign(item,fresh);gs44Dirty=!!comment.value.trim();heading.querySelector('h2').textContent=fresh.title;selectedAssignee=null;assignee.value=fresh.assigneeIdentity|| (fresh.assignee==='Unassigned'?'':fresh.assignee);clearAssigneeResults();if(changes.some(change=>change.path==='/fields/System.State')&&currentSprint()?.doneDisplayIds?.[w.id]!==undefined)await setDoneDisplay(w,null);renderBoard();renderSprintHealth();renderTimeline();void autoReportObservation(currentSprint(),reportWork());setCardSaveState('saved','Saved to Azure DevOps.');}
+ catch(e){if(committed){setCardSaveState('saved','Saved to Azure DevOps; Board refresh failed: '+e.message+'. Reload before editing again.');cardReady=false;}else setCardSaveState('failed','Save failed: '+e.message);}
+ finally{cardSaving=false;for(const node of locked)node.disabled=!cardReady;close.disabled=false;dialog.removeEventListener('cancel',preventClose);if(!cardReady){save.disabled=true;topSave.disabled=true;}}};
+ cardReady=true;setCardSaveState('ready');
 }
 
-function workItemCard(w){
- const card=document.createElement('div');card.dataset.workId=String(w.id);card.className='ticket hybrid-ticket'+(w.contextOnly||(isPlanningContextType(w)&&!gs53IsFeature(w))?' context-item':'');if(w.project){card.classList.add('gs56-project-card');card.style.setProperty('--gs56-project-color',gs56ProjectColor(w.project));}
+function workItemCard(w, nestedExpanded=false){
+ const card=document.createElement('div');card.dataset.workId=String(w.id);card.className='ticket hybrid-ticket'+(w.contextOnly||(isPlanningContextType(w)&&!gs53IsFeature(w))?' context-item':'')+(gs54IsStory(w)&&gs56PackageChildren(w).length?' gs64-grouped-story':'');if(w.project){card.classList.add('gs56-project-card');card.style.setProperty('--gs56-project-color',gs56ProjectColor(w.project));}
  const heading=document.createElement('div');heading.className='hybrid-title';const detailsButton=document.createElement('button');detailsButton.type='button';detailsButton.className='gs-board-detail-trigger';detailsButton.textContent=`#${w.id} · ${w.title}`;detailsButton.setAttribute('aria-label',`View work item #${w.id} details`);detailsButton.title=`#${w.id} · ${w.title}`;detailsButton.onclick=()=>openBoardItemDetail(w);heading.append(detailsButton);
  const meta=document.createElement('div');meta.className='gs54-card-meta';
  const project=document.createElement('strong');project.className='gs54-project';project.textContent=w.project||'Unknown project';
@@ -2095,7 +2127,7 @@ function workItemCard(w){
  state.add(new Option(w.state||'Unknown',w.state||''));
  state.onfocus=async()=>{try{const choices=await getStates(w);const previous=state.value;state.replaceChildren();for(const name of choices)state.add(new Option(name,name));state.value=previous;}catch(e){notify(`Could not load states for #${w.id}: ${e.message}`,true);}};
  state.onchange=async()=>{const next=state.value;state.disabled=true;await changeState(w,next);state.disabled=false;};
- const remove=document.createElement('button');remove.type='button';remove.className='secondary sprint-remove';remove.textContent='−';remove.title='Remove from sprint';remove.setAttribute('aria-label',`Remove work item #${w.id} from sprint`);remove.onclick=()=>toggleItem(w.id);if(w.contextOnly){remove.disabled=true;remove.title='Parent is shown for context; add it explicitly in Sprint Backlog to commit it.';remove.setAttribute('aria-label',`Parent #${w.id} is context only`);}
+ const remove=document.createElement('button');remove.type='button';remove.className='secondary sprint-remove';remove.textContent='−';remove.title='Remove from sprint';remove.setAttribute('aria-label',`Remove work item #${w.id} from sprint`);remove.onclick=()=>gs69RemoveFromBoard(w);if(w.contextOnly){const children=gs56PackageChildren(w);remove.disabled=!children.length;remove.title=children.length?'Remove the included Tasks and this contextual package from the sprint':'Parent is shown for context only';remove.setAttribute('aria-label',children.length?`Remove work package #${w.id} from sprint`:`Parent #${w.id} is context only`);}
  const blockerLabel=document.createElement('label');blockerLabel.className='sprint-blocker-toggle';
  const blocker=document.createElement('input');blocker.type='checkbox';blocker.checked=isSprintBlocked(w.id);blocker.setAttribute('aria-label',`Blocked: work item #${w.id}`);
  blocker.onchange=async()=>{const desired=blocker.checked;blocker.disabled=true;const ok=await setSprintBlocked(w.id,desired);if(!ok){blocker.checked=!desired;blocker.disabled=false;}};
@@ -2105,10 +2137,10 @@ function workItemCard(w){
  const stateLabel=document.createElement('label');stateLabel.textContent='ADO state';stateLabel.append(state);
  if($('boardMode').value==='kanban')controls.append(laneLabel);controls.append(stateLabel);card.append(blockerLabel,controls);gs40AppendCardChildren(card,w);
  // Preserve authoritative child state/assignee; their detail popup is independently editable.
- // Collapse the nested package by default on Kanban to keep each Story/PBI card compact.
+ // New cards start collapsed; preserve existing expansion during a Kanban redraw.
  if($('boardMode').value==='kanban'&&gs54IsStory(w)){
   const nested=card.querySelector('.gs40-child-summary');
-  if(nested){nested.open=false;nested.classList.add('gs54-nested-tasks');
+  if(nested){nested.open=nestedExpanded;nested.classList.add('gs54-nested-tasks');
    const count=nested.querySelector('summary');if(count)count.textContent=`Tasks and children · ${nested.querySelectorAll('.gs41-child-line').length} · expand to manage`;
    const footer=nested.querySelector('small.muted');if(footer)footer.textContent='Checklist does not change ADO. Moving this Story card updates the parent and included Tasks.';
   }
@@ -2118,7 +2150,8 @@ if(compactMode()){meta.classList.add('density-detail');status.classList.add('den
 }
 function renderHierarchy(selected){
  const root=$('hierarchyView');root.replaceChildren();if(!selected.length){root.textContent='No work items assigned to this sprint.';return;}
- const nodes=[...ancestorItems,...selected];const byId=new Map(nodes.map(w=>[w.id,w]));
+ const relevant=new Set(selected.map(w=>Number(w.id))),ancestorsById=new Map(ancestorItems.map(w=>[Number(w.id),w]));for(const w of selected){let parent=Number(w.parentId);const visited=new Set();while(parent&&ancestorsById.has(parent)&&!visited.has(parent)){visited.add(parent);relevant.add(parent);parent=Number(ancestorsById.get(parent).parentId);}}
+ const selectedIds=new Set(selected.map(w=>Number(w.id)));const nodes=[...ancestorItems.filter(w=>relevant.has(Number(w.id))&&!selectedIds.has(Number(w.id))&&gs70BoardContextAllowed(w)),...selected];const byId=new Map(nodes.map(w=>[w.id,w]));
  const children=new Map();const roots=[];
  for(const w of nodes){if(w.parentId&&w.parentId!==w.id&&byId.has(w.parentId)){if(!children.has(w.parentId))children.set(w.parentId,[]);children.get(w.parentId).push(w);}else roots.push(w);}
  const order=['Epic','Feature','User Story','Product Backlog Item','Bug','Task'];const rank=w=>{const i=order.indexOf(w.type);return i<0?99:i;};
@@ -2230,11 +2263,43 @@ function gs59CaptureBoardScroll(board){
   if(win&&typeof win.scrollTo==='function'&&x!==null&&y!==null){try{win.scrollTo({left:x,top:y,behavior:'instant'});}catch{try{win.scrollTo(x,y);}catch{}}}
  };
 }
+// Snapshot the actual open state immediately before replacing the existing cards.
+// Scope the snapshot to the displayed sprint, not the newly loaded registry data.
+function gs65ExpandedChecklistIds(board,sprintId){
+ if(board.dataset.gs65Sprint!==sprintId)return new Set();
+ return new Set(Array.from(board.querySelectorAll('[data-work-id]'),card=>card.querySelector('.gs54-nested-tasks')?.open?card.dataset.workId:null).filter(id=>id!==null));
+}
+function gs69AssigneeKey(w){return String(w?.assigneeId||w?.assigneeIdentity||(w?.assignee==='Unassigned'?'':w?.assignee)||'__unassigned').trim().toLowerCase();}
+function gs69AssigneeMatches(w,children,keys){return !keys.length||keys.includes(gs69AssigneeKey(w))||children.some(k=>keys.includes(gs69AssigneeKey(k)));}
+function gs70SetAssigneeOpen(open){
+ const panel=$('gs70AssigneePanel'),button=$('gs70AssigneeToggle');if(!panel||!button)return;
+ panel.hidden=!open;button.setAttribute('aria-expanded',String(open));
+}
+function gs69BoardFilter(selected){
+ const host=$('gs69Assignees');if(!host)return [];
+ const wrapper=$('gs70AssigneeControl'),panel=$('gs70AssigneePanel'),button=$('gs70AssigneeToggle'),input=$('gs69AssigneeSearch');
+ if(wrapper&&!wrapper.dataset.gs70Bound){wrapper.dataset.gs70Bound='1';gs70SetAssigneeOpen(false);
+  button.onclick=()=>gs70SetAssigneeOpen(panel.hidden);
+  input.onfocus=()=>gs70SetAssigneeOpen(true);
+  document.addEventListener('pointerdown',e=>{if(!wrapper.contains(e.target))gs70SetAssigneeOpen(false);});
+  document.addEventListener('focusin',e=>{if(!wrapper.contains(e.target))gs70SetAssigneeOpen(false);});
+  wrapper.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();gs70SetAssigneeOpen(false);button.focus();}});
+  $('gs70AssigneeDone').onclick=()=>{gs70SetAssigneeOpen(false);button.focus();};
+ }
+ const key=contextKey+':board-assignees:'+activeWorkspaceId;const scope=key+':'+String(currentSprint()?.id||'');if(wrapper&&wrapper.dataset.gs70Scope!==scope){wrapper.dataset.gs70Scope=scope;input.value='';gs70SetAssigneeOpen(false);}let saved=[];try{saved=JSON.parse(localStorage.getItem(key)||'[]');if(!Array.isArray(saved))saved=[];}catch{}
+ const people=new Map();for(const w of selected)people.set(gs69AssigneeKey(w),w.assignee||'Unassigned');
+ const keys=saved.filter(k=>people.has(k));const search=$('gs69AssigneeSearch')?.value.trim().toLowerCase()||'';
+ host.replaceChildren();for(const [id,name] of [...people].sort((a,b)=>a[1].localeCompare(b[1]))){if(search&&!name.toLowerCase().includes(search)&&!keys.includes(id))continue;const label=document.createElement('label');label.style.display='block';const check=document.createElement('input');check.type='checkbox';check.checked=keys.includes(id);check.dataset.assigneeKey=id;check.onchange=()=>{const next=check.checked?[...new Set([...keys,id])]:keys.filter(k=>k!==id);const focused=document.activeElement===check;try{localStorage.setItem(key,JSON.stringify(next));}catch{}renderBoard();if(focused)Array.from(host.querySelectorAll('input[type=checkbox]')).find(el=>el.dataset.assigneeKey===id)?.focus({preventScroll:true});};label.append(check,document.createTextNode(' '+name));host.append(label);}
+ $('gs69AssigneeSummary').textContent=keys.length?`${keys.length} selected`:'All assignees';$('gs69AssigneeClear').onclick=()=>{try{localStorage.removeItem(key);}catch{}input.value='';renderBoard();};input.oninput=()=>{gs70SetAssigneeOpen(true);gs69BoardFilter(selected);};return keys;
+}
 function renderHybridBoard(){
- const board=$('board');const restoreViewport=gs59CaptureBoardScroll(board);const previousScroll=board.scrollLeft;board.replaceChildren();
+ const board=$('board');const restoreViewport=gs59CaptureBoardScroll(board);const previousScroll=board.scrollLeft;
+ const sprintId=String(currentSprint()?.id??'');const expandedChecklists=gs65ExpandedChecklistIds(board,sprintId);
+ board.dataset.gs65Sprint=sprintId;board.replaceChildren();
  const selected=assignedSelection(),groups=gs56BoardParents();
  const visible=[...selected,...[...groups.withChildren.keys()].map(id=>groups.parents.get(id)).filter(w=>w&&!groups.members.has(Number(w.id)))].filter(w=>!isRemoved(w)&&(gs53CanBoardCard(w)||(gs54IsStory(w)&&groups.withChildren.has(Number(w.id))))&&(!gs54IsTask(w)||gs54AllowIndividualTasks()||!gs56BoardParent(w,groups)));
- const uniqueVisible=[...new Map(visible.map(w=>[Number(w.id),w])).values()];
+ const assigneeKeys=typeof gs69BoardFilter==='function'?gs69BoardFilter(selected):[];
+ const uniqueVisible=[...new Map(visible.map(w=>[Number(w.id),w])).values()].filter(w=>!assigneeKeys.length||gs69AssigneeMatches(w,groups.withChildren.get(Number(w.id))||[],assigneeKeys));
  const lanePicker=$('lanePicker'),chosen=lanePicker.value;lanePicker.replaceChildren();
  for(const name of laneNames())lanePicker.add(new Option(name,name));
  lanePicker.value=laneNames().includes(chosen)?chosen:'Default';
@@ -2255,7 +2320,7 @@ function renderHybridBoard(){
     cell.setAttribute('aria-label',`${lane}, ${column}`);
     const targetLane=verticalLanes().includes(column)?column:lane;
     const cards=uniqueVisible.filter(w=>verticalLanes().includes(column)?(lane==='Default'&&laneFor(w.id)===column):(laneFor(w.id)===lane&&boardColumn(w)===column));
-    for(const w of gs53SortedCards(cards,targetLane,column)){const card=workItemCard(w);card.dataset.gs53Lane=targetLane;card.dataset.gs53Column=column;
+    for(const w of gs53SortedCards(cards,targetLane,column)){const card=workItemCard(w,expandedChecklists.has(String(w.id)));card.dataset.gs53Lane=targetLane;card.dataset.gs53Column=column;
      card.addEventListener('dragover',e=>{e.preventDefault();e.stopPropagation();card.classList.add('gs53-drop-target');});
      card.addEventListener('dragleave',()=>card.classList.remove('gs53-drop-target'));
      card.addEventListener('drop',async e=>{e.preventDefault();e.stopPropagation();card.classList.remove('gs53-drop-target');
@@ -2285,9 +2350,9 @@ function renderHybridBoard(){
    }
   }
   board.append(grid);board.scrollLeft=previousScroll;
-  if(!uniqueVisible.length){const note=document.createElement('p');note.className='muted';note.textContent='No executable work items are assigned yet. Swimlanes remain visible and ready for cards.';board.prepend(note);}
+  if(!uniqueVisible.length){const note=document.createElement('p');note.className='muted';note.textContent=assigneeKeys.length?'No cards match the assignee filter.':'No executable work items are assigned yet. Swimlanes remain visible and ready for cards.';board.prepend(note);}
  }
- renderHierarchy(selected);
+ renderHierarchy(assigneeKeys.length?selected.filter(w=>gs69AssigneeMatches(w,groups.withChildren.get(Number(w.id))||[],assigneeKeys)||groups.withChildren.get(Number(w.parentId))?.some(k=>gs69AssigneeMatches(k,[],assigneeKeys))):selected);
  const mode=$('boardMode').value;
  document.querySelector('.lane-toolbar').classList.toggle('hidden',mode!=='kanban');
  $('kanbanView').classList.toggle('hidden',mode!=='kanban');
@@ -2387,6 +2452,8 @@ $('historyToggle').addEventListener('click',()=>{const panel=$('historyPanel'),s
 // Legacy toolbar movement is retired; lane headers own their controls.
 $('configureLane').onclick=()=>{if(!currentSprint())return notify('Select a sprint first.',true);openLaneMappingList();};
 $('downloadDiagnostics').onclick=downloadDiagnostics;
+ $('gs66RecoveryExport').onclick=()=>void gs66ExportRecovery();
+ $('gs66StorageInventory').onclick=()=>void gs66Inventory();
 // Sessions remain internal; production users see only support health and exports.
 $('diagnosticClear').onclick=clearDiagnostics;
 initializeMeetingTimePickers();
@@ -2537,11 +2604,12 @@ let requestedTab='board';
 // Keep the initial navigation shell concealed until the saved tab is applied.
 let startupTabReady=false;
 function showTab(name,remember=true){
+ if(name!=='board')gs70SetAssigneeOpen(false);
  if(!GS_VALID_TABS.includes(name))name='board';
  diagnostic('ui.tab.opened',{tab:name});
  document.querySelectorAll('.gs-tab').forEach(b=>{const on=b.dataset.tab===name;b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;});
  document.querySelectorAll('.gs-tab-panel').forEach(p=>p.classList.toggle('hidden',p.id!=='tab-'+name));
- if(name==='reports'){renderSprintHealth();renderTimeline();renderGanttHealth();}if(name==='gantt'){ganttSyncProjects();renderGantt();if(ganttLoadedKey!==activeWorkspaceId&&!ganttBusy)void ganttLoad();}if(name==='planning'){renderCeremonies();renderSprintHealth();}if(name==='board')renderBoard();
+ if(name==='reports'){renderSprintHealth();renderTimeline();renderGanttHealth();requestAnimationFrame(()=>{if(!document.getElementById('tab-reports')?.classList.contains('hidden')){renderVelocityBurndown();diagnostic('reports.visible_tab_render',{sprintId:currentSprint()?.id||null});}});}if(name==='gantt'){ganttSyncProjects();renderGantt();if(ganttLoadedKey!==activeWorkspaceId&&!ganttBusy)void ganttLoad();}if(name==='planning'){renderCeremonies();renderSprintHealth();}if(name==='board')renderBoard();
  if(remember){requestedTab=name;saveTabPreference(name);rememberContext();}
  if(startupTabReady)document.body.classList.remove('gs-initializing');
 }
@@ -2984,14 +3052,8 @@ const reportWork=()=>{const s=currentSprint();const all=new Map([...items,...ass
 };
 // Every report and PM warning uses the same resolution of assigned sprint IDs.
 function reportCoverage(){const s=currentSprint();const ids=[...new Set((s?.itemIds||[]).map(Number))];const resolved=new Map([...items,...assignedItems].map(w=>[Number(w.id),w]));const missing=ids.filter(id=>!resolved.has(id));const context=ids.filter(id=>resolved.has(id)&&isPlanningContextType(resolved.get(id)));const executable=ids.filter(id=>resolved.has(id)&&!isPlanningContextType(resolved.get(id))&&!isRemoved(resolved.get(id)));return {assigned:ids.length,missing,context,executable};}
-// Manual captures are immutable historical evidence. Keep the first observation as
-// the earliest baseline and only bound later automatic telemetry observations.
-function retainReportHistory(snapshots,automaticLimit=150){
- const first=snapshots[0];
- const autos=snapshots.filter((record,index)=>index>0&&record.automatic);
- const keep=new Set(autos.slice(-automaticLimit));
- return snapshots.filter((record,index)=>index===0||!record.automatic||keep.has(record));
-}
+// Partitioned storage permits all observations to be retained. Do not prune historical evidence.
+function retainReportHistory(snapshots){return snapshots;}
 let observationInFlight=false,observationQueuedSprintId=null;
 function observationItems(s,found){const byId=new Map(found.map(w=>[Number(w.id),w]));return [...new Set((s.itemIds||[]).map(Number))].map(id=>{const w=byId.get(id);return w&&{id:w.id,project:w.project,title:w.title,type:w.type,state:w.state,completionCategory:workflowColumn(w),deliveryCategory:boardColumn(w),effort:w.effort,storyPoints:w.storyPoints,parentId:w.parentId||null,remainingWork:w.remainingWork??null};}).filter(Boolean);}
 function observationFingerprint(rows){return JSON.stringify(rows.map(w=>[w.id,w.type,w.state,w.completionCategory,w.deliveryCategory,w.effort,w.storyPoints,w.parentId,w.remainingWork]));}
@@ -3007,7 +3069,7 @@ async function autoReportObservation(s,found){
  if(previous&&observationFingerprint(previous.items||[])===observationFingerprint(rows)&&reportObservationDay(previous.at)===reportToday())return;
  observationInFlight=true;
  try{
-  const saved=await persist(r=>{const sp=r.sprints.find(x=>x.id===s.id);if(!sp)throw Error('Sprint no longer exists');sp.snapshots ||= [];
+  const saved=await persist(r=>{const sp=r.sprints.find(x=>x.id===s.id);if(!sp)throw Error('Sprint no longer exists');if(JSON.stringify([...new Set((sp.itemIds||[]).map(Number))])!==JSON.stringify(ids))return;sp.snapshots ||= [];
    const last=sp.snapshots.at(-1);if(last&&observationFingerprint(last.items||[])===observationFingerprint(rows)&&reportObservationDay(last.at)===reportToday())return;
    sp.snapshots.push({at:new Date().toISOString(),automatic:true,items:rows});sp.snapshots=retainReportHistory(sp.snapshots);
   },false);
@@ -4588,7 +4650,7 @@ for(const [id,op] of [['licenseRoomCheck','entitlement'],['licenseRoomTrial','tr
 }
 
 
-/* BEGIN generated v1.0.63 runtime */
+/* BEGIN generated v1.0.71 runtime */
 /* v1.0.53: shared, process-neutral package hierarchy and Board-order rules. */
 const GS53=(()=>{
  const numeric=(a,b)=>Number(a.id)-Number(b.id);
@@ -4638,7 +4700,7 @@ async function gs40EnrichBrowseParents(found,sequence){
    const records=await Promise.allSettled(batch.map(id=>api(`/_apis/wit/workitems/${id}?$expand=Relations&api-version=7.1`)));
    if(sequence!==browserSequence)return found;
    for(const r of records){if(r.status!=='fulfilled')continue;
-    const item=normalizeItem(r.value);if(!permitted.has(item.project)||byId.has(Number(item.id)))continue;
+    gs66RecordHierarchy(r.value,true);const item=normalizeItem(r.value);if(!permitted.has(item.project)||byId.has(Number(item.id)))continue;
     item.parentId=GS40Core.relationIds(r.value,'System.LinkTypes.Hierarchy-Reverse')[0]||null;
     item.contextOnly=true;byId.set(Number(item.id),item);next.push(item);recovered++;
    }
@@ -4655,10 +4717,11 @@ async function gs40FetchPackage(rootId){
   if(resolved.size>=gs40PackageLimit)throw Error('Work package exceeds 150 work items. Narrow the selection before adding it.');
   const node=stack.shift();if(visited.has(node.id))continue;visited.add(node.id);
   const source=await api(`/_apis/wit/workitems/${node.id}?$expand=Relations&api-version=7.1`);
-  const item=normalizeItem(source);item.parentId=node.parentId??GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Reverse')[0]??null;
+  gs66RecordHierarchy(source,true);const item=normalizeItem(source);item.parentId=node.parentId??GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Reverse')[0]??null;
   if(!allowedProjects.has(item.project)){excluded++;continue;}
   resolved.set(item.id,item);
-  if(node.depth<12)for(const childId of GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Forward')){
+  const childIds=GS40Core.relationIds(source,'System.LinkTypes.Hierarchy-Forward');if(node.depth>=12&&childIds.length)throw Error('Work package exceeds the safe hierarchy depth. Narrow the selection.');
+  for(const childId of childIds){
    if(!visited.has(childId))stack.push({id:childId,parentId:item.id,depth:node.depth+1});
   }
  }
@@ -4930,6 +4993,7 @@ async function gs41OpenPackagePreview(rootId){
  try{
   const pack=await gs40FetchPackage(rootId);
   if(!pack.items.length)return notify('No accessible work items found for this package.',true);
+  if(pack.items.length===1&&!pack.excluded){notify('No nested work package found. Queue this work item directly.');return;}
   const plan=gs41SelectionPlan(pack,sprint);
   const dialog=document.createElement('dialog');dialogNode=dialog;dialog.className='gs41-package-dialog';
   dialog.setAttribute('aria-label','Review work package');
@@ -5125,10 +5189,10 @@ const GS44Session=(()=>{
  function renewAccessToken(client){
   if(renewalInFlight)return renewalInFlight;
   diagnosticSafe('session.token_renewal_started',{});
-  renewalInFlight=Promise.resolve().then(()=>client.getAccessToken()).then(value=>{
+  let timer;renewalInFlight=Promise.race([Promise.resolve().then(()=>client.getAccessToken()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Azure DevOps token request timed out. Reload the host page.')),15000);})]).then(value=>{
    if(!value)throw Error('Host did not return a refreshed access token');
    diagnosticSafe('session.token_renewal_ready',{});return value;
-  }).catch(error=>{diagnosticSafe('session.token_renewal_failed',{reason:String(error?.name||'token')});throw error;}).finally(()=>{renewalInFlight=null;});
+  }).catch(error=>{diagnosticSafe('session.token_renewal_failed',{reason:String(error?.name||'token')});throw error;}).finally(()=>{clearTimeout(timer);renewalInFlight=null;});
   return renewalInFlight;
  }
  function markAuthenticationFailure(status){pending=true;diagnosticSafe('session.authentication_stale',{status});setTimeout(()=>reload('authentication'),120);}
@@ -5257,7 +5321,7 @@ const GS46Board=(()=>{
     const before=[...(selectedBefore?.itemIds||[])].map(Number).sort((a,b)=>a-b).join(',');
     // Registry-only changes (for example another PM accepting a Done card)
     // must redraw even when ADO work-item revisions are unchanged.
-    const presentationOf=sp=>JSON.stringify({doneDisplayIds:sp?.doneDisplayIds||{},itemLanes:sp?.itemLanes||{},blockedItems:sp?.blockedItems||{},customLanes:sp?.customLanes||[],laneMappings:sp?.laneMappings||{}});
+    const presentationOf=sp=>JSON.stringify({boardExcludedIds:sp?.boardExcludedIds||[],doneDisplayIds:sp?.doneDisplayIds||{},itemLanes:sp?.itemLanes||{},blockedItems:sp?.blockedItems||{},customLanes:sp?.customLanes||[],laneMappings:sp?.laneMappings||{}});
     const presentationBefore=presentationOf(selectedBefore);
     await refreshSharedRegistryForExecution();
     if(!registry.sprints.some(x=>x.id===sprintId)||currentSprint()?.id!==sprintId){
@@ -5305,7 +5369,198 @@ const GS46Board=(()=>{
 })();
 GS46Board.start();
 
-/* END generated v1.0.63 runtime */
+/* v1.0.66: bounded, immutable content-addressed registry partitions.
+ * The legacy registry ID is the sole atomic publication point (ETag CAS).
+ * The independent guard and append-only journal survive a damaged root.
+ */
+var GS66Storage=(()=>{
+ const PARTS='global-sprints-v2-partitions',CONTROL='global-sprints-v2-control',JOURNAL='global-sprints-v2-journal',GUARD='cutover';
+ const CAP=5244928,LIMIT=512*1024,TARGET=384*1024,WARN=.8,encoder=new TextEncoder(),FENCE={requiresGlobalSprintsSchema:2};
+ const bytes=v=>encoder.encode(JSON.stringify(v)).length;
+ const canonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+ const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(canonical(v))))).map(x=>x.toString(16).padStart(2,'0')).join('');
+ const equal=(a,b)=>canonical(a)===canonical(b);
+ const logical=v=>{const copy=JSON.parse(JSON.stringify(v));delete copy.__etag;return copy;};
+ // The host SDK proxies service errors. Azure DevOps may expose TF1590005
+ // with a non-404 status (or as a string), so HTTP status alone is insufficient.
+ const status=e=>Number(e?.status||e?.statusCode||e?.response?.status||0)||0;
+ const errorText=e=>[typeof e==='string'?e:'',e?.message,e?.typeKey,e?.typeName,e?.errorCode,e?.serverError?.message,e?.serverError?.typeKey,e?.response?.data?.message,e?.response?.data?.typeKey].filter(Boolean).join(' ');
+ const denied=e=>[401,403,203].includes(status(e))||/TF400813|unauthori[sz]ed|not authorized|access denied|forbidden/i.test(errorText(e));
+ const missing=e=>!denied(e)&&(/\bTF1590005\b|DocumentNotFoundException/i.test(errorText(e))||status(e)===404||(!status(e)&&/\b404\b|not found|does not exist/i.test(errorText(e))));
+ const conflict=e=>!denied(e)&&([409,412].includes(status(e))||(!status(e)&&/\betag\b|\b409\b|\b412\b|already exists/i.test(errorText(e))));
+ // Full SHA-256, encoded as 43 base64url characters (not a truncated digest).
+ const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+ function compact(hex){let out='',acc=0,bits=0;for(let i=0;i<hex.length;i+=2){acc=(acc<<8)|parseInt(hex.slice(i,i+2),16);bits+=8;while(bits>=6){bits-=6;out+=alphabet[(acc>>>bits)&63];}}if(bits)out+=alphabet[(acc<<(6-bits))&63];return out;}
+ const compactRef=(id,prefix)=>typeof id==='string'&&new RegExp('^'+prefix+'-[A-Za-z0-9_-]{43}$').test(id);
+ const reference=id=>compactRef(id,'n')||(typeof id==='string'&&/^p-[a-f0-9]{64}$/.test(id));
+ const proposalRef=id=>compactRef(id,'j')||(typeof id==='string'&&/^proposal-[a-f0-9]{64}$/.test(id));
+ const receiptRef=id=>compactRef(id,'r')||(typeof id==='string'&&/^commit-[a-f0-9]{64}$/.test(id));
+ const envelope=(id,body)=>({id,format:'json-v1',payload:canonical(body)});
+ function unpack(doc){if(doc?.format!=='json-v1'||typeof doc.payload!=='string')throw Error('Invalid immutable JSON envelope.');const body=JSON.parse(doc.payload);if(canonical(body)!==doc.payload)throw Error('Immutable JSON envelope is not canonical.');return body;}
+ const journalBody=d=>d.format==='json-v1'?{id:d.id,...unpack(d)}:logical(d);
+ const stats={schema:2,architecture:'immutable-content-addressed-partitions',wireFormat:'json-v1',documentIdFormat:'sha256-base64url',migration:'not_read',capacityBytes:CAP,partitionLimitBytes:LIMIT,warningThreshold:WARN,reads:0,writes:0,readFailures:0,writeFailures:0,failures:0,conflicts:0,verified:0,activeDocuments:0,activeBytes:0,largestBytes:0,largestDocuments:[],categories:{},nestedCategories:{},historyCounts:{},generation:0,legacyBytes:null,legacyUtilization:null,activePartitionUtilization:0,inventory:null};
+ function event(kind,details={},severity='info'){try{diagnostic('storage.'+kind,details,severity);}catch{}}
+ function assertEtag(doc){if(doc?.__etag===undefined||doc.__etag===null||doc.__etag===-1||doc.__etag==='-1'||doc.__etag==='')throw Error('Shared storage returned no usable ETag; no registry changes published.');}
+ function checkSize(doc){if(bytes(doc)>LIMIT){event('capacity_exceeded',{count:bytes(doc)},'error');throw Error('Storage partition exceeds its safe size limit; no registry pointer published. Contact support.');}}
+ function wrap(manager){
+  // Cache only within this manager/organization; immutable IDs are never reused across scopes.
+  const cache=new Map();
+  const remember=(id,doc)=>{cache.set(id,doc);if(cache.size>4096)cache.delete(cache.keys().next().value);};
+  async function read(c,id,allowMissing=false){try{const d=await manager.getDocument(c,id);stats.reads++;return d;}catch(e){if(allowMissing&&missing(e)){stats.expectedMissingReads=(stats.expectedMissingReads||0)+1;if(/TF1590005/i.test(errorText(e)))stats.azureMissingDocumentReads=(stats.azureMissingDocumentReads||0)+1;return null;}stats.readFailures++;event('document_read_failed',{collection:c,phase:allowMissing?'lookup':'required',status:status(e),documentMissing:missing(e)},'error');throw e;}}
+  // Only retry read-back after a successful create or a competing create.
+  // Never retry a mutation or treat a missing active partition as an empty registry.
+  async function readCreated(c,id){for(const delay of [0,100,300,900]){if(delay)await new Promise(resolve=>setTimeout(resolve,delay));const doc=await read(c,id,true);if(doc)return doc;}event('created_document_not_visible',{collection:c},'error');throw Error('New storage document not visible after creation. Migration paused; refresh to resume safely.');}
+  async function create(c,d){checkSize(d);if(typeof d.id!=='string'||d.id.length>50)throw Error('Storage document identifier exceeds 50 characters.');try{const out=await manager.createDocument(c,d);stats.writes++;return out;}catch(e){if(conflict(e))stats.conflicts++;else stats.writeFailures++;throw e;}}
+  async function updateRoot(d){checkSize(d);assertEtag(d);try{const out=await manager.updateDocument(COLLECTION,d);stats.writes++;return out;}catch(e){if(conflict(e))stats.conflicts++;else stats.writeFailures++;throw e;}}
+  async function list(c){try{const docs=await manager.getDocuments(c);stats.reads++;if(!Array.isArray(docs))throw Error('Unexpected extension storage collection response.');return docs;}catch(e){if(missing(e))return [];stats.readFailures++;throw e;}}
+  async function immutable(c,d){let existing=await read(c,d.id,true);if(!existing){try{await create(c,d);}catch(e){if(!conflict(e))throw e;}existing=await readCreated(c,d.id);}if(!equal(logical(existing),d)){event('immutable_verification_failed',{collection:c,format:d.format||'legacy',expectedBytes:bytes(d),actualBytes:bytes(existing),idMatches:existing.id===d.id,payloadMatches:existing.payload===d.payload},'error');throw Error('Immutable storage document verification failed ('+c+', '+(d.format||'legacy')+').');}checkSize(existing);return existing;}
+  async function node(body){const id='n-'+compact(await hash(body)),doc=envelope(id,body);checkSize(doc);if(!cache.has(id)){const stored=await immutable(PARTS,doc);remember(id,stored);}return id;}
+  async function join(ids,kind){if(ids.length<=128)return node({t:kind,ids});const pages=[];for(let i=0;i<ids.length;i+=128)pages.push(await node({t:kind,ids:ids.slice(i,i+128)}));return join(pages,kind==='array'?'arrayjoin':kind);}
+  async function objectFields(value,keys,depth,role){
+   if(keys.length>32){const refs=[];for(let i=0;i<keys.length;i+=32)refs.push(await objectFields(value,keys.slice(i,i+32),depth,role));return join(refs,'objectjoin');}
+   const entries=[];for(const key of keys){const keySpec=bytes(key)<=1024?{k:key}:{kr:await encode(key,depth+1)};const nextRole=role==='root'&&['sprints','workspaces'].includes(key)?'records':/snapshot|observation|meetingSchedules|boardDrafts/i.test(key)&&Array.isArray(value[key])?'history':'generic';entries.push({...keySpec,v:await encode(value[key],depth+1,nextRole)});}return node({t:'object',entries});
+  }
+  async function encode(value,depth=0,role='generic'){
+   if(depth>80)throw Error('Registry nesting exceeds safe storage depth.');
+   const size=bytes(value);
+   if(role==='root')return objectFields(value,Object.keys(value),depth,role);
+   if(role==='record'&&value&&typeof value==='object'&&!Array.isArray(value)){
+    // Keep each workspace/sprint distinct and partition append-heavy histories separately.
+    const special=Object.keys(value).filter(k=>/snapshot|observation|meetingSchedules|boardDrafts|reportBaseline/i.test(k)||bytes(value[k])>TARGET/2);
+    const base=Object.fromEntries(Object.entries(value).filter(([k])=>!special.includes(k)));
+    const refs=[await encode(base,depth+1)];if(special.length)refs.push(await objectFields(value,special,depth,'generic'));return join(refs,'objectjoin');
+   }
+   if(Array.isArray(value)&&role==='records'){const refs=[];for(const record of value)refs.push(await encode(record,depth+1,'record'));return join(refs,'array');}
+   if(size<=TARGET&&bytes(envelope('n-'+'x'.repeat(43),{t:'value',value}))<=LIMIT-1024&&!(role==='history'&&Array.isArray(value)&&value.length>16))return node({t:'value',value});
+   if(typeof value==='string'){const half=Math.ceil(value.length/2);if(half>=value.length)throw Error('Single string partition could not be bounded.');return node({t:'string',a:await encode(value.slice(0,half),depth+1),b:await encode(value.slice(half),depth+1)});}
+   if(Array.isArray(value)){
+    if(value.length===1)return node({t:'array',ids:[await encode(value[0],depth+1)]});
+    // Fixed-size groups ensure appends do not repartition all historical observations.
+    const page=value.length>16?16:Math.max(1,Math.ceil(value.length/2)),refs=[];for(let i=0;i<value.length;i+=page)refs.push(await encode(value.slice(i,i+page),depth+1));return join(refs,'arrayjoin');
+   }
+   if(value&&typeof value==='object')return objectFields(value,Object.keys(value),depth,role);
+   throw Error('Registry value cannot be partitioned safely.');
+  }
+  async function decode(id,seen=new Map(),fresh=false,depth=0){
+   if(!reference(id)||depth>100)throw Error('Invalid registry partition reference or depth.');
+   let doc=seen.get(id)||(!fresh&&cache.get(id));if(!doc){doc=await read(PARTS,id);const body=compactRef(id,'n')?unpack(doc):doc.body;const digest=await hash(body);if(doc.id!==id||(compactRef(id,'n')?compact(digest):digest)!==id.slice(2))throw Error('Registry partition hash mismatch.');checkSize(doc);remember(id,doc);}
+   seen.set(id,doc);const b=compactRef(id,'n')?unpack(doc):doc.body,get=x=>decode(x,seen,fresh,depth+1);
+   switch(b.t){case 'value':return structuredClone(b.value);case 'string':return (await get(b.a))+(await get(b.b));case 'array':{const out=[];for(const x of b.ids)out.push(await get(x));return out;}case 'arrayjoin':{const out=[];for(const x of b.ids){const part=await get(x);if(!Array.isArray(part))throw Error('Invalid array partition.');for(const entry of part)out.push(entry);}return out;}case 'object':{const entries=[];for(const e of b.entries)entries.push([e.k??await get(e.kr),await get(e.v)]);return Object.fromEntries(entries);}case 'objectjoin':{const entries=[];for(const x of b.ids)entries.push(...Object.entries(await get(x)));return Object.fromEntries(entries);}default:throw Error('Unknown registry partition encoding.');}
+  }
+  function measure(value,seen,root,guard){
+   const docs=[...Array.from(seen.values(),d=>({type:d.format==='json-v1'?'json-partition':d.body?.t||'partition',bytes:bytes(d)})),{type:'registry-index',bytes:bytes(root)},{type:'cutover-guard',bytes:bytes(guard)}].sort((a,b)=>b.bytes-a.bytes);
+   stats.activeDocuments=docs.length;stats.activeBytes=docs.reduce((n,x)=>n+x.bytes,0);stats.largestBytes=docs[0]?.bytes||0;stats.largestDocuments=docs.slice(0,10);stats.activePartitionUtilization=stats.largestBytes/LIMIT;stats.generation=root.generation||0;
+   stats.categories=Object.fromEntries(Object.entries(value).map(([k,v])=>[k,bytes(v)]));
+   const historical={snapshots:0,automaticObservations:0,manualSnapshots:0,otherObservations:0,meetingSchedules:0,workspaces:0,sprints:0},nested={snapshotBytes:0,automaticObservationBytes:0,manualSnapshotBytes:0,otherObservationBytes:0,meetingScheduleBytes:0,boardDraftBytes:0,baselineBytes:0};
+   const walk=v=>{if(!v||typeof v!=='object')return;for(const [k,x] of Object.entries(v)){if(Array.isArray(x)){if(k==='snapshots'){historical.snapshots+=x.length;nested.snapshotBytes+=bytes(x);for(const snap of x){if(snap?.automatic){historical.automaticObservations++;nested.automaticObservationBytes+=bytes(snap);}else{historical.manualSnapshots++;nested.manualSnapshotBytes+=bytes(snap);}}}else if(/observation/i.test(k)){historical.otherObservations+=x.length;nested.otherObservationBytes+=bytes(x);}if(k==='meetingSchedules'){historical.meetingSchedules+=x.length;nested.meetingScheduleBytes+=bytes(x);}if(k==='boardDrafts')nested.boardDraftBytes+=bytes(x);if(k==='workspaces')historical.workspaces+=x.length;if(k==='sprints')historical.sprints+=x.length;}if(/baseline/i.test(k)&&x!=null)nested.baselineBytes+=bytes(x);walk(x);}};walk(value);stats.historyCounts=historical;stats.nestedCategories=nested;
+   stats.workspaces=(value.workspaces||[]).map((w,i)=>({ordinal:i+1,bytes:bytes(w),sprints:(value.sprints||[]).filter(s=>s.workspaceId===w.id).length}));stats.sprints=(value.sprints||[]).map((s,i)=>({ordinal:i+1,bytes:bytes(s),snapshots:(s.snapshots||[]).length}));
+   stats.activeSizeChangeBytes=stats.lastActiveBytes==null?null:stats.activeBytes-stats.lastActiveBytes;stats.lastActiveBytes=stats.activeBytes;
+   if(stats.activePartitionUtilization>=WARN)event('capacity_warning',{count:stats.largestBytes},'warn');
+  }
+  function validRoot(root,guard){
+   const keys=['id','__etag','gs66Schema','sprints','head','previous','backup','generation','journal'];
+   if(!root||root.id!==ROOT||root.gs66Schema!==2||!equal(root.sprints,FENCE)||!guard||guard.backup!==root.backup||!Number.isSafeInteger(root.generation)||root.generation<1||Object.keys(root).some(k=>!keys.includes(k))||!reference(root.head)||!reference(root.backup)||(root.previous==null?root.generation!==1:!reference(root.previous))||!proposalRef(root.journal))throw Error('Registry cutover fence is inconsistent. Close older Global Sprints sessions and export storage recovery data; no changes published.');
+   assertEtag(root);
+  }
+  async function readActive(root,guard,fresh=false){validRoot(root,guard);const seen=new Map(),value=await decode(root.head,seen,fresh);if(value.id!==ROOT||!Array.isArray(value.sprints))throw Error('Invalid decoded registry.');measure(value,seen,root,guard);stats.migration='active';return {...value,__etag:root.__etag};}
+  async function publish(root,guard,head,previous,generation,kind){
+   const body={generation,head,previous,backup:guard.backup,expectedEtag:root.__etag,kind};const id='j-'+compact(await hash(body));await immutable(JOURNAL,envelope(id,body));
+   // The deliberately non-array sprints field makes v1.0.65 fail closed during workspace hydration.
+   const pointer={id:ROOT,__etag:root.__etag,gs66Schema:2,sprints:FENCE,head,...(previous==null?{}:{previous}),backup:guard.backup,generation,journal:id};
+   const saved=await updateRoot(pointer);validRoot(saved,guard);
+   // A receipt is evidence of confirmed publication, not the authority. A failed receipt cannot undo a successful CAS.
+   try{await immutable(JOURNAL,envelope('r-'+id.slice(2),{proposal:id,rootEtag:saved.__etag,generation}));}catch(e){event('journal_receipt_failed',{status:status(e),count:generation},'warn');stats.receiptWarning=true;}
+   return saved;
+  }
+  async function migrate(root,guard){
+   assertEtag(root);stats.migration='verifying_legacy';stats.legacyBytes=bytes(root);stats.legacyUtilization=stats.legacyBytes/CAP;if(stats.legacyUtilization>=WARN)event('legacy_near_capacity',{count:stats.legacyBytes},'warn');
+   const original=logical(root);if(original.id!==ROOT||!Array.isArray(original.sprints))throw Error('Legacy registry shape is invalid; migration stopped without replacing it.');
+   const backup=await encode(original,0,'root'),verified=await decode(backup,new Map(),true);if(!equal(verified,original))throw Error('Legacy registry migration verification failed.');stats.verified++;event('migration_verified',{success:true});
+   if(!guard){try{await create(CONTROL,{id:GUARD,backup,legacyEtag:root.__etag});}catch(e){if(!conflict(e))throw e;}guard=await readCreated(CONTROL,GUARD);}
+   const current=await read(COLLECTION,ROOT);if(current.gs66Schema===2)return readActive(current,guard);
+   if(guard.legacyEtag!==root.__etag)throw Error('Legacy registry changed during cutover. Migration paused to preserve both copies; export recovery data.');
+   // A prior verified v1.0.67 guard may refer to the old hex-addressed backup.
+   // Preserve it only if a fresh integrity read proves it equals the unchanged legacy root.
+   if(guard.backup!==backup){if(!equal(await decode(guard.backup,new Map(),true),original))throw Error('Prior cutover backup does not match legacy registry; recovery required.');event('prior_guard_verified',{success:true});}if(current.__etag!==root.__etag)throw Error('Legacy registry changed before cutover. No legacy data overwritten; export recovery data.');
+   let saved;try{saved=await publish(root,guard,backup,null,1,'migration');}catch(e){if(!conflict(e))throw e;const latest=await read(COLLECTION,ROOT);if(latest.gs66Schema!==2)throw e;saved=latest;}
+   event('migration_committed',{success:true});return readActive(saved,guard);
+  }
+  async function get(){
+   let root=await read(COLLECTION,ROOT,true),guard=await read(CONTROL,GUARD,true);
+   if(!root){if(guard)throw Error('Registry root missing after cutover began. Recovery required.');try{await create(COLLECTION,{id:ROOT,sprints:[]});}catch(e){if(!conflict(e))throw e;}root=await readCreated(COLLECTION,ROOT);guard=await read(CONTROL,GUARD,true);}
+   if(root.gs66Schema===2)return readActive(root,guard);
+   if(guard&&guard.legacyEtag!==root.__etag)throw Error('Legacy registry diverged after migration started. Recovery required; no changes published.');
+   return migrate(root,guard);
+  }
+  async function save(value){
+   const root=await read(COLLECTION,ROOT),guard=await read(CONTROL,GUARD);validRoot(root,guard);
+   if(value.__etag!==root.__etag){stats.conflicts++;event('etag_conflict',{conflict:true},'warn');throw Error('Another team member saved the registry. Refresh before retrying.');}
+   const data=logical(value);if(data.id!==ROOT||!Array.isArray(data.sprints))throw Error('Invalid registry save payload.');
+   const head=await encode(data,0,'root');if(head===root.head)return readActive(root,guard);
+   const seen=new Map(),verified=await decode(head,seen);if(!equal(verified,data))throw Error('Registry save verification failed.');stats.verified++;
+   const saved=await publish(root,guard,head,root.head,root.generation+1,'save');measure(verified,seen,saved,guard);return {...verified,__etag:saved.__etag};
+  }
+  async function inventory(){
+   const groups=await Promise.all([[PARTS,'partition'],[CONTROL,'control'],[JOURNAL,'journal'],[COLLECTION,'legacy-or-index']].map(async ([c,type])=>({type,docs:await list(c)})));
+   const all=groups.flatMap(g=>g.docs.map(d=>({type:g.type,bytes:bytes(d)}))).sort((a,b)=>b.bytes-a.bytes);
+   stats.inventory={measuredAt:new Date().toISOString(),documentCount:all.length,aggregateBytes:all.reduce((n,x)=>n+x.bytes,0),collections:groups.map(g=>({type:g.type,count:g.docs.length,bytes:g.docs.reduce((n,x)=>n+bytes(x),0)})),largestDocuments:all.slice(0,20),maxDocumentUtilization:(all[0]?.bytes||0)/CAP};event('inventory_completed',{count:all.length});return structuredClone(stats.inventory);
+  }
+  async function recoveryExport(){
+   const root=await read(COLLECTION,ROOT,true),guard=await read(CONTROL,GUARD,true);if(!guard)return {schema:1,root,legacy:root?logical(root):null};
+   const rawJournal=await list(JOURNAL),journal=[];for(const d of rawJournal){try{const body=journalBody(d);if(proposalRef(d.id)){const {id,...payload}=body;const digest=await hash(payload);if((compactRef(id,'j')?'j-'+compact(digest):'proposal-'+digest)!==id)throw Error('Journal proposal hash mismatch.');}else if(receiptRef(d.id)){if(!proposalRef(body.proposal)||d.id!==(compactRef(d.id,'r')?'r-'+body.proposal.slice(2):'commit-'+body.proposal.slice(9)))throw Error('Journal receipt mismatch.');}else continue;journal.push(body);}catch(e){event('journal_invalid',{format:d.format||'legacy'},'warn');}}const proposals=journal.filter(d=>proposalRef(d.id)),receipts=journal.filter(d=>receiptRef(d.id));
+   const confirmed=proposals.filter(p=>receipts.some(r=>r.proposal===p.id&&r.generation===p.generation)).sort((a,b)=>b.generation-a.generation);
+   const original=await decode(guard.backup,new Map(),true);let current=null,previous=null,headError=null;
+   if(root?.gs66Schema===2){try{current=await decode(root.head,new Map(),true);if(root.previous)previous=await decode(root.previous,new Map(),true);}catch(e){headError=String(e.message||e);}}else if(root)current=logical(root);
+   let latestConfirmed=null;if(confirmed.length){const p=confirmed[0];try{latestConfirmed={proposal:p,data:await decode(p.head,new Map(),true)};}catch(e){headError=String(e.message||e);}}
+   event('recovery_export',{success:true});return {schema:2,root,guard,original,current,previous,latestConfirmed,journal,headError};
+  }
+  async function restorePrevious(expectedEtag){
+   const root=await read(COLLECTION,ROOT),guard=await read(CONTROL,GUARD);validRoot(root,guard);if(root.__etag!==expectedEtag||!root.previous)throw Error('Recovery selection is stale or no previous generation exists.');
+   // Verify both generations; the displaced current head remains recoverable as previous and in the journal.
+   const seen=new Map(),restored=await decode(root.previous,seen,true);await decode(root.head,new Map(),true);if(restored.id!==ROOT||!Array.isArray(restored.sprints))throw Error('Previous registry is invalid.');
+   const saved=await publish(root,guard,root.previous,root.head,root.generation+1,'restore');measure(restored,seen,saved,guard);event('recovery_restored',{success:true,count:saved.generation},'warn');return {...restored,__etag:saved.__etag};
+  }
+  const run=async(fn,reading=false)=>{try{return await fn();}catch(e){stats.failures++;if(reading&&stats.migration!=='active')stats.migration='blocked_or_interrupted';event('operation_failed',{status:status(e),conflict:conflict(e)},'error');throw e;}};
+  return {getDocument:(c,id)=>run(()=>c===COLLECTION&&id===ROOT?get():manager.getDocument(c,id),c===COLLECTION&&id===ROOT),setDocument:(c,d)=>run(()=>c===COLLECTION&&d.id===ROOT?save(d):manager.setDocument(c,d)),inventory:()=>run(inventory),recoveryExport:()=>run(recoveryExport),restorePrevious:e=>run(()=>restorePrevious(e))};
+ }
+ return {wrap,stats,bytes,LIMIT,CAP};
+})();
+
+/* v1.0.66: configured-project assignees, verified package controls and recovery support. */
+var gs66MemberCache=new Map(),gs66HierarchyCache=new Map();
+function gs66PlaceholderIdentity(id){return !id||/^aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa$/i.test(String(id));}
+async function gs66HostIdentity(client,pause=ms=>new Promise(r=>setTimeout(r,ms))){for(let i=0;i<4;i++){const u=client.getUser?.();if(!gs66PlaceholderIdentity(u?.id))return u;if(i<3)await pause(400);}throw Error('Azure DevOps supplied a missing or placeholder user identity. Reload the host page or sign in again; no data requests were made.');}
+function gs66MergeIdentities(...groups){const result=new Map();for(const group of groups)for(const entry of group||[]){const u=normalizedMentionIdentity(entry);if(!u||gs66PlaceholderIdentity(u.id)||entry?.isContainer||entry?.identity?.isContainer)continue;const key=String(u.id).toLowerCase(),old=result.get(key);if(!old||(!old.email&&u.email))result.set(key,u);}return [...result.values()].sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base'})||a.id.localeCompare(b.id));}
+function gs66FilterIdentities(users,query){const q=String(query||'').trim().toLocaleLowerCase();return users.filter(u=>!q||`${u.name} ${u.email}`.toLocaleLowerCase().includes(q));}
+async function gs66Paged(path,request=api){const out=[],page=100;for(let skip=0;skip<10000;skip+=page){const result=await request(`${path}${path.includes('?')?'&':'?'}$top=${page}&$skip=${skip}&api-version=7.1`);if(!Array.isArray(result?.value))throw Error('Unexpected team membership response.');out.push(...result.value);if(result.value.length<page)return out;}throw Error('Team membership pagination exceeded the safe bound; list may be incomplete.');}
+async function gs66ExpandIdentityGroup(group){const id=group?.id;if(!id)return [];const result=await identityApi(`/_apis/identities?identityIds=${encodeURIComponent(id)}&queryMembership=Expanded&api-version=7.1`);const ids=[...new Set((result?.value||[]).flatMap(g=>g.memberIds||[]))].filter(x=>typeof x==='string'&&!gs66PlaceholderIdentity(x));const users=[];for(let i=0;i<ids.length;i+=50){const r=await identityApi(`/_apis/identities?identityIds=${ids.slice(i,i+50).map(encodeURIComponent).join(',')}&queryMembership=None&api-version=7.1`);users.push(...(r?.value||[]).filter(u=>!u.isContainer));}return users;}
+async function gs66LoadProjectMembers(projectId){
+ const now=Date.now(),cached=gs66MemberCache.get(projectId);if(cached?.promise)return cached.promise;if(cached&&cached.expires>now)return cached.value;
+ const promise=(async()=>{const identities=[],groups=new Map();let failures=0;const base=`/_apis/projects/${encodeURIComponent(projectId)}/teams`;let teams=[];try{teams=await gs66Paged(base);}catch(e){return {users:[],failures:1};}
+ await hierarchyMapBounded(teams,async team=>{try{if(!team?.id)throw Error('Team ID unavailable');const members=await gs66Paged(`${base}/${encodeURIComponent(team.id)}/members`);for(const entry of members){const identity=entry.identity||entry;if(identity.isContainer){if(identity.id)groups.set(identity.id,identity);}else identities.push(identity);}}catch(e){failures++;}},4);
+ await hierarchyMapBounded([...groups.values()],async group=>{try{identities.push(...await gs66ExpandIdentityGroup(group));}catch(e){failures++;}},4);
+ return {users:gs66MergeIdentities(identities),failures};})();
+ gs66MemberCache.set(projectId,{promise});try{const value=await promise;gs66MemberCache.set(projectId,{value,expires:Date.now()+(value.failures?30000:300000)});return value;}catch(e){gs66MemberCache.delete(projectId);throw e;}
+}
+async function gs66BoardAssignees(workItem){
+ const ids=[...new Set(workspaceProjectIds().map(String))],names=new Set(projects.filter(p=>ids.includes(String(p.id))).map(p=>p.name));
+ const local=[];for(const list of [items,browserItems,assignedItems,ancestorItems,nearbyResults])for(const w of list||[])if(names.has(w.project)&&w.assigneeId)local.push({id:w.assigneeId,name:w.assignee,email:w.assigneeEmail||w.assigneeIdentity});
+ const current=workItem?.assigneeId?{id:workItem.assigneeId,name:workItem.assignee,email:workItem.assigneeEmail||workItem.assigneeIdentity}:null;
+ const results=await hierarchyMapBounded(ids,async id=>{try{return await gs66LoadProjectMembers(id);}catch(e){return {users:[],failures:1};}},4),failures=results.reduce((n,r)=>n+r.failures,0);
+ const users=gs66MergeIdentities(local,...results.map(r=>r.users),current?[current]:[]);diagnostic('ado.assignees.loaded',{count:users.length,projectCount:ids.length,failed:failures},failures?'warn':'info');return {users,failures};
+}
+function gs66RecordHierarchy(record,expanded=false){if(!record?.id)return 'unknown';if(!Array.isArray(record.relations)&&(!expanded||record.relations!=null))return 'unknown';const state=(record.relations||[]).some(r=>r.rel==='System.LinkTypes.Hierarchy-Forward')?'nested':'standalone';gs66HierarchyCache.set(Number(record.id),{state,rev:record.rev,at:Date.now()});return state;}
+function gs66HierarchyState(item,known=[]){if(!item)return 'unknown';if(known.some(w=>Number(w.parentId)===Number(item.id)))return 'nested';const cached=gs66HierarchyCache?.get(Number(item.id));return cached&&Date.now()-cached.at<180000&&(!item.rev||!cached.rev||item.rev===cached.rev)?cached.state:'unknown';}
+async function gs66CheckHierarchy(item){const record=await api(`/_apis/wit/workitems/${Number(item.id)}?$expand=Relations&api-version=7.1`);if(Number(record?.id)!==Number(item.id))throw Error('Hierarchy response did not include the requested item.');const state=gs66RecordHierarchy(record,true);if(state==='unknown')throw Error('Azure DevOps returned incomplete hierarchy information.');return state;}
+function gs66PackageControl(item,disabled,known=[]){const state=gs66HierarchyState(item,known);if(state==='standalone')return null;const button=document.createElement('button');button.type='button';button.className='secondary';button.disabled=disabled;button.textContent=state==='nested'?'Preview package':'Check hierarchy';button.title=state==='nested'?'Review verified nested work items; select exactly what to commit.':'Child relationships are not verified. Check before offering a package preview.';button.onclick=async()=>{button.disabled=true;try{const actual=state==='nested'?'nested':await gs66CheckHierarchy(item);if(actual==='nested')await gs40AddWorkPackage(item.id);else notify('No child relationships found. Queue this work item directly.');renderBacklog();renderBrowser();renderSuggestions();}catch(e){notify('Hierarchy unavailable: '+e.message+' You may explicitly queue this item only; no descendants will be assumed.',true);}finally{button.disabled=disabled;}};return button;}
+function gs66DownloadJson(data,name){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function gs66ExportRecovery(){if(!storage)return notify('Storage manager is not connected. Reload or contact support.',true);if(!confirm('This export contains complete organization sprint data, including private work-item and meeting information. Keep it in approved secure storage. Continue?'))return;try{const data=await storage.recoveryExport();gs66DownloadJson(data,`global-sprints-PRIVATE-recovery-${Date.now()}.json`);notify('Recovery export generated. Store it securely; do not attach it to ordinary support diagnostics.');}catch(e){notify('Recovery export failed: '+e.message,true);}}
+async function gs66Inventory(){if(!storage)return notify('Storage manager is not connected.',true);const button=$('gs66StorageInventory');if(button)button.disabled=true;try{await storage.inventory();renderDiagnostics();notify('Storage inventory measured (read-only).');}catch(e){notify('Storage inventory failed: '+e.message,true);}finally{if(button)button.disabled=false;}}
+// Maintenance-only entry point, intentionally not an ordinary UI action. See STORAGE-v1.0.66.md.
+async function gs66RestorePreviousForMaintenance(expectedEtag,confirmation){if(confirmation!=='RESTORE PREVIOUS REGISTRY' || busy||!storage)throw Error('Maintenance confirmation missing or storage busy.');busy=true;try{registry=await storage.restorePrevious(expectedEtag);return {restored:true,etag:registry.__etag};}finally{busy=false;}}
+export {gs66RestorePreviousForMaintenance};
+
+/* END generated v1.0.71 runtime */
 
 init();
 

@@ -34,10 +34,10 @@ const GS44Session=(()=>{
  function renewAccessToken(client){
   if(renewalInFlight)return renewalInFlight;
   diagnosticSafe('session.token_renewal_started',{});
-  renewalInFlight=Promise.resolve().then(()=>client.getAccessToken()).then(value=>{
+  let timer;renewalInFlight=Promise.race([Promise.resolve().then(()=>client.getAccessToken()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Azure DevOps token request timed out. Reload the host page.')),15000);})]).then(value=>{
    if(!value)throw Error('Host did not return a refreshed access token');
    diagnosticSafe('session.token_renewal_ready',{});return value;
-  }).catch(error=>{diagnosticSafe('session.token_renewal_failed',{reason:String(error?.name||'token')});throw error;}).finally(()=>{renewalInFlight=null;});
+  }).catch(error=>{diagnosticSafe('session.token_renewal_failed',{reason:String(error?.name||'token')});throw error;}).finally(()=>{clearTimeout(timer);renewalInFlight=null;});
   return renewalInFlight;
  }
  function markAuthenticationFailure(status){pending=true;diagnosticSafe('session.authentication_stale',{status});setTimeout(()=>reload('authentication'),120);}

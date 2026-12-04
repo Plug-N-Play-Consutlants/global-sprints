@@ -1,0 +1,7 @@
+# v1.0.70 live acceptance
+
+1. Close older Global Sprints sessions; upload VSIX, approve if necessary and confirm header v1.0.70. Do not uninstall, downgrade, or delete shared data. Existing schema 2 should remain active.
+2. On Kanban, click minus on a standalone item; verify the card disappears immediately after save, membership is gone in Planning and totals recalculate. Refresh and verify no reappearance. Recommit from Planning and confirm card returns.
+3. Repeat for a committed Story/PBI with Tasks, first cancel then confirm the group removal; validate both parent and included Tasks. For a context-only grouped card remaining from earlier uncommitment, minus is now enabled, and confirmation removes its included Tasks. Verify unrelated committed items and native ADO relationships are unchanged. Switch to Hierarchy and refresh, then check from another current-version user session.
+4. Assignee list starts hidden. Click toggle or type in search; select one or multiple people or Unassigned. Confirm nested matching Tasks keep their parent card visible. Click Done, toggle, outside or Escape; list closes and active selection persists. Clear restores all cards. Verify refresh, sprint switch and full sprint metrics.
+5. Run Support automated audit and diagnostics if needed. No source history or schema changes are required for this release. Test current deployed behavior before proceeding with storage compaction.

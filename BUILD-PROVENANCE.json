@@ -1,0 +1,29 @@
+{
+  "baseline_name": "PlugNPlayConsultants.global-sprints-1.0.64(1).vsix",
+  "baseline_version": "1.0.64",
+  "baseline_sha256": "b6f9b424bd17737adbfb973ecea867d0c3c4536dd3de35b01121107cb7e97c80",
+  "release_version": "1.0.65",
+  "source_reconstruction": "Exact reconstruction of deployed JavaScript using embedded runtime boundaries; original repository-only files not present in VSIX.",
+  "baseline_package_members": {
+    "extension.vsomanifest": "7508e5babe539cf0c5d740379410378262f2c13fa55ea6c28c7e7523481b3408",
+    "[Content_Types].xml": "ab19738eb0d233f2d5fd9ee8e2b589571a8ee233b1e0a722c5f319a5aae092c1",
+    "extension.vsixmanifest": "7633e3012a7239ff872d70a6cb5389697e86472456746127dd8c6268ae6a7432",
+    "gs40-core.js": "6406fe3fae4f2e3173981df0370f35d62fa1aee4b8c23ce81557214006582ba0",
+    "app.js": "785eebb5af3010c52bd61b672336eaf97b5589e986518aa62f26f0d08aba745c",
+    "index.html": "b07d873b5a0cd44986d68f24ea8077bdbbf23c09aa535747951f14f637ee9ae8",
+    "vendor/msal-browser.min.js": "9b400b37fdf20d3bf0f3f02df0371bd489ff990ab3921c5b9fb3accab2724673",
+    "vendor/SDK.min.js": "4a07a51f11844f6a1ace55b49b88047631392b948ed7c80c83b1c991310c7f4d",
+    "images/icon.png": "78385a59c312b63710218f856acd37eab1a032a07b0f631c627263a835bc4d61"
+  },
+  "expected_package_members": {
+    "extension.vsomanifest": "9c063af791c252a3156ed3623cef94bbe67ee3db9bb1b7dd97c239d6f8a10b2d",
+    "[Content_Types].xml": "ab19738eb0d233f2d5fd9ee8e2b589571a8ee233b1e0a722c5f319a5aae092c1",
+    "extension.vsixmanifest": "bdd7ef917d60afaf43174f38d5708839180d5e2a1b251373a76a2904f606f59a",
+    "gs40-core.js": "6406fe3fae4f2e3173981df0370f35d62fa1aee4b8c23ce81557214006582ba0",
+    "app.js": "3777690de0ada31eb1a3714baaeb635b09ed54eea39f8a643ef26b557fb19af8",
+    "index.html": "9a6cf9c34c8feaed0f4296d045071add95496f26d6e5902afecc705c92675575",
+    "vendor/msal-browser.min.js": "9b400b37fdf20d3bf0f3f02df0371bd489ff990ab3921c5b9fb3accab2724673",
+    "vendor/SDK.min.js": "4a07a51f11844f6a1ace55b49b88047631392b948ed7c80c83b1c991310c7f4d",
+    "images/icon.png": "78385a59c312b63710218f856acd37eab1a032a07b0f631c627263a835bc4d61"
+  }
+}
